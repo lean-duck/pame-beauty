@@ -3,7 +3,9 @@
 import Anthropic from './vendor/anthropic-sdk-1.14.0.mjs';
 import { getKV } from './db.js';
 import { ROUTINE_TYPES } from './routine-types.js';
-export { ROUTINE_TYPES };
+import { profileText } from './profile.js';
+import { ALL_TYPE_IDS, TAXONOMY, CATEGORY_ORDER, typeOf, typeInfo } from './taxonomy.js';
+export { ROUTINE_TYPES, profileText };
 
 const MODEL = 'claude-opus-5-5';
 
@@ -77,26 +79,14 @@ function friendlyError(err) {
 }
 
 // ---------- Contexto compartido ----------
-export function profileText(profile) {
-  if (!profile) return 'Perfil: sin cargar.';
-  const p = profile;
-  return [
-    'Perfil de Pame:',
-    p.skinType && `- Tipo de piel: ${p.skinType}`,
-    p.skinTone && `- Tono de piel / subtono: ${p.skinTone}`,
-    p.skinConcerns && `- Preocupaciones de piel: ${p.skinConcerns}`,
-    p.hairType && `- Tipo de pelo: ${p.hairType}`,
-    p.hairConcerns && `- Preocupaciones de pelo: ${p.hairConcerns}`,
-    p.style && `- Estilo y preferencias: ${p.style}`,
-    p.avoid && `- Alergias o cosas a evitar: ${p.avoid}`,
-  ].filter(Boolean).join('\n');
-}
-
 export function inventoryText(products) {
   if (!products.length) return 'Inventario: vacío.';
   return 'Inventario actual (id | producto | marca | categoría | tipo | estado):\n' +
-    products.map(p => `${p.id} | ${p.name} | ${p.brand || '-'} | ${p.category} | ${p.subcategory || '-'} | ${p.status || 'en uso'}`).join('\n');
+    products.map(p => `${p.id} | ${p.name} | ${p.brand || '-'} | ${p.category} | ${typeInfo(typeOf(p))?.label || p.subcategory || '-'} | ${p.status || 'en uso'}`).join('\n');
 }
+
+const TYPE_GUIDE = CATEGORY_ORDER.map(c =>
+  `${c}: ` + TAXONOMY[c].types.map(([id, label]) => `${id} (${label})`).join(', ')).join('\n');
 
 export async function blobToBase64(blob) {
   const buf = new Uint8Array(await blob.arrayBuffer());
@@ -119,6 +109,7 @@ const PRODUCT_SCHEMA = obj({
   marca: str,
   categoria: { type: 'string', enum: ['maquillaje', 'piel', 'pelo', 'cuerpo', 'uñas', 'perfume', 'herramienta', 'otro'] },
   subcategoria: str,
+  tipo: { type: 'string', enum: ALL_TYPE_IDS },
   tono_o_variante: str,
   confianza: { type: 'string', enum: ['alta', 'media', 'baja'] },
   para_que_sirve: str,
@@ -139,6 +130,8 @@ export async function analyzePhoto(photo, { profile, products }) {
     system: `Tu tarea: identificar TODOS los productos de belleza visibles en la foto (puede haber uno o varios).
 Para cada uno completá la ficha. Leé con atención las etiquetas para marca, nombre y tono.
 - "subcategoria": tipo concreto (ej. base, corrector, sérum, protector solar, shampoo, máscara capilar).
+- "tipo": el id que mejor corresponda de esta lista, y que sea de la misma "categoria":
+${TYPE_GUIDE}
 - "como_se_usa": pasos breves y concretos, cantidad y técnica.
 - "vence_abierto_meses": el PAO del envase si se ve (ej. 12M → 12); si no, una estimación típica; 0 si no aplica.
 - "posible_duplicado_id": si coincide con un producto que ya está en el inventario, poné su id; si no, "".

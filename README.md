@@ -22,6 +22,9 @@ js/app.js             Pantallas y navegación
 js/ai.js              Prompts y llamadas a Claude (modelo y esquemas)
 js/db.js              IndexedDB + exportar/importar copia
 js/ui.js              Utilidades (fotos, markdown, toasts)
+js/taxonomy.js        Tipos de producto en orden de aplicación (agrupa el inventario)
+js/profile.js         Campos del perfil y guías "¿Cómo saberlo?"
+js/icons.js           Íconos SVG
 icons/                Íconos
 ```
 
