@@ -31,5 +31,19 @@
   <div id="toast" role="status"></div>
 
   <script type="module" src="js/app.js"></script>
+  <script>
+    // Si la app no arrancó en unos segundos, mostrar un aviso en vez de la pantalla vacía.
+    window.__bootErrors = [];
+    window.addEventListener('error', e => window.__bootErrors.push(e.message || (e.target && e.target.src) || 'error'), true);
+    setTimeout(function () {
+      var v = document.getElementById('view');
+      if (v && !v.innerHTML.trim()) {
+        v.innerHTML = '<div class="banner">No se pudo abrir la app. Revisá la conexión y tocá ' +
+          '<a href="#" onclick="location.reload();return false">Recargar</a>.' +
+          (window.__bootErrors.length ? '<br><small>Detalle: ' + window.__bootErrors.join(' | ').replace(/</g, '&lt;') + '</small>' : '') +
+          '</div>';
+      }
+    }, 6000);
+  </script>
 </body>
 </html>

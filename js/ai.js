@@ -1,6 +1,9 @@
 // Llamadas a Claude directo desde el celular (uso personal, la API key queda guardada en el dispositivo).
-import Anthropic from 'https://esm.sh/@anthropic-ai/sdk@1.14.0';
+// SDK incluido en el repo (bundle de esm.sh) para no depender de un CDN al abrir la app.
+import Anthropic from './vendor/anthropic-sdk-1.14.0.mjs';
 import { getKV } from './db.js';
+import { ROUTINE_TYPES } from './routine-types.js';
+export { ROUTINE_TYPES };
 
 const MODEL = 'claude-opus-5-5';
 
@@ -174,17 +177,6 @@ Sé concreta y breve: viñetas cortas.`,
     content: `${profileText(profile)}\n\n${inventoryText(products)}`,
   });
 }
-
-export const ROUTINE_TYPES = [
-  { id: 'piel-manana', label: 'Piel · mañana' },
-  { id: 'piel-noche', label: 'Piel · noche' },
-  { id: 'make-dia', label: 'Maquillaje de día' },
-  { id: 'make-noche', label: 'Maquillaje de noche / evento' },
-  { id: 'make-rapido', label: 'Maquillaje express (5 min)' },
-  { id: 'pelo-lavado', label: 'Pelo · día de lavado' },
-  { id: 'pelo-peinado', label: 'Pelo · peinado / styling' },
-  { id: 'semanal', label: 'Cuidados semanales' },
-];
 
 export async function routine(typeId, note, { profile, products }) {
   const type = ROUTINE_TYPES.find(t => t.id === typeId)?.label || typeId;

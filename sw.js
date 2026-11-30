@@ -1,8 +1,9 @@
 // Service worker: deja la app disponible sin conexión (las funciones de IA igual necesitan internet).
-const CACHE = 'pame-beauty-v1';
+const CACHE = 'pame-beauty-v2';
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
-  'js/app.js', 'js/db.js', 'js/ai.js', 'js/ui.js',
+  'js/app.js', 'js/db.js', 'js/ai.js', 'js/ui.js', 'js/routine-types.js',
+  'js/vendor/anthropic-sdk-1.14.0.mjs',
   'icons/icon-192.png', 'icons/icon-512.png',
 ];
 
@@ -22,16 +23,6 @@ self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   // Nunca cachear llamadas a la API.
   if (url.hostname === 'api.anthropic.com') return;
-
-  // Librerías del CDN con versión fija: caché primero.
-  if (url.hostname === 'esm.sh') {
-    e.respondWith(caches.match(e.request).then(hit => hit || fetch(e.request).then(res => {
-      const copy = res.clone();
-      caches.open(CACHE).then(c => c.put(e.request, copy));
-      return res;
-    })));
-    return;
-  }
 
   // Archivos propios: red primero (para recibir actualizaciones), caché si no hay conexión.
   if (url.origin === location.origin) {

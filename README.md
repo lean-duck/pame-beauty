@@ -25,7 +25,7 @@ js/ui.js              Utilidades (fotos, markdown, toasts)
 icons/                Íconos
 ```
 
-No hay paso de compilación: se edita un archivo, se sube y listo. El SDK de Anthropic se carga desde esm.sh con versión fija (`@anthropic-ai/sdk@1.14.0`, en `js/ai.js`).
+No hay paso de compilación: se edita un archivo, se sube y listo. El SDK de Anthropic está incluido en `js/vendor/` (bundle de `@anthropic-ai/sdk@1.14.0`), así la app no depende de ningún CDN.
 
 ## Publicar en GitHub Pages (gratis)
 
@@ -58,7 +58,7 @@ Ajustes → **Descargar copia**. Se baja `pame-beauty-AAAA-MM-DD.json` a Descarg
 ## Mantenimiento
 
 - **Cambiar el modelo o los prompts:** `js/ai.js` (constante `MODEL` y las funciones `analyzePhoto`, `routine`, etc.).
-- **Actualizar el SDK:** cambiar la versión en el `import` de `js/ai.js`.
+- **Actualizar el SDK:** bajar el bundle nuevo de `https://esm.sh/@anthropic-ai/sdk@<versión>/es2022/sdk.bundle.mjs` a `js/vendor/`, cambiar el `import` de `js/ai.js` y la lista de `sw.js`.
 - **Publicar cambios:** subirlos al repo. Si se cambia `sw.js`, subir la versión de `CACHE` (`pame-beauty-v2`, …) para forzar la actualización.
 
 ## Probar en la PC

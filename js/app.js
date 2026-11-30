@@ -1,5 +1,8 @@
 import * as db from './db.js';
-import * as ai from './ai.js';
+import { ROUTINE_TYPES } from './routine-types.js';
+
+// El módulo de IA (y el SDK) se carga recién cuando se usa, así la app abre aunque falle.
+const loadAI = () => import('./ai.js').catch(() => { throw new Error('No se pudo cargar el módulo de IA. Revisá la conexión y recargá la app.'); });
 import { $, esc, md, toast, loading, compressImage, blobURL, releaseURLs, download, fmtDate, pickFile } from './ui.js';
 
 const view = $('#view');
@@ -110,7 +113,7 @@ async function viewInventory() {
     if (!await guardKey()) return;
     reviewBtn.disabled = true;
     const box = $('#review');
-    const text = await runAI(box, 'Revisando tu inventario…', async () => ai.inventoryReview(await ctx()));
+    const text = await runAI(box, 'Revisando tu inventario…', async () => (await loadAI()).inventoryReview(await ctx()));
     if (text) { await db.setKV('review', { text, at: Date.now() }); box.innerHTML = md(text); }
     reviewBtn.disabled = false;
   };
@@ -132,7 +135,7 @@ async function viewAdd() {
   view.innerHTML = `<img class="hero-img" src="${blobURL(photo)}" alt="Foto"><div id="res"></div>`;
   const res = $('#res');
   if (!pendingAnalysis.result) {
-    const r = await runAI(res, 'Reconociendo productos… (puede tardar unos segundos)', async () => ai.analyzePhoto(photo, await ctx()));
+    const r = await runAI(res, 'Reconociendo productos… (puede tardar unos segundos)', async () => (await loadAI()).analyzePhoto(photo, await ctx()));
     if (!r) { res.insertAdjacentHTML('beforeend', '<button class="btn block" onclick="history.back()">Volver</button>'); return; }
     pendingAnalysis.result = r;
   }
@@ -228,7 +231,7 @@ async function viewProduct(id) {
     if (!await guardKey()) return;
     const btn = $('#comboBtn'); btn.disabled = true;
     const box = $('#combos');
-    const text = await runAI(box, 'Analizando combinaciones…', async () => ai.combinations(p, await ctx()));
+    const text = await runAI(box, 'Analizando combinaciones…', async () => (await loadAI()).combinations(p, await ctx()));
     if (text) { p.combos = { text, at: Date.now() }; await db.put('products', p); box.innerHTML = md(text); }
     btn.disabled = false;
   };
@@ -259,7 +262,7 @@ async function viewRoutines() {
       <h2>✨ Armar una rutina</h2>
       ${products.length === 0 ? '<p class="muted">Primero cargá productos en el inventario.</p>' : ''}
       <label for="rtype">Tipo</label>
-      <select id="rtype">${ai.ROUTINE_TYPES.map(t => `<option value="${t.id}">${t.label}</option>`).join('')}</select>
+      <select id="rtype">${ROUTINE_TYPES.map(t => `<option value="${t.id}">${t.label}</option>`).join('')}</select>
       <label for="rnote">Algo en particular (opcional)</label>
       <input type="text" id="rnote" placeholder="Ej: casamiento de día, piel con brotes, poco tiempo…">
       <div id="rstatus"></div>
@@ -276,13 +279,13 @@ async function viewRoutines() {
     if (!await guardKey()) return;
     const btn = $('#rgo'); btn.disabled = true;
     const type = $('#rtype').value, note = $('#rnote').value.trim();
-    const r = await runAI($('#rstatus'), 'Armando tu rutina…', async () => ai.routine(type, note, await ctx()));
+    const r = await runAI($('#rstatus'), 'Armando tu rutina…', async () => (await loadAI()).routine(type, note, await ctx()));
     btn.disabled = false;
     if (!r) return;
     const id = db.uid();
     await db.put('routines', {
       id, createdAt: Date.now(), type, note,
-      typeLabel: ai.ROUTINE_TYPES.find(t => t.id === type).label,
+      typeLabel: ROUTINE_TYPES.find(t => t.id === type).label,
       title: r.titulo, minutes: r.duracion_minutos, steps: r.pasos, tips: r.consejos, missing: r.faltantes,
     });
     location.hash = `#/rutina/${id}`;
@@ -375,7 +378,7 @@ async function viewConsults(params) {
     const r = routines.find(x => x.id === $('#croutine').value);
     const history = consults.slice(0, 3).map(c => `- P: ${c.text}\n  R: ${c.answer.slice(0, 400)}`).join('\n');
     const answer = await runAI($('#cstatus'), 'Pensando…', async () =>
-      ai.consult({ text: text || 'Dame feedback sobre la foto.', photo, routineText: r && routineAsText(r), history }, await ctx()));
+      (await loadAI()).consult({ text: text || 'Dame feedback sobre la foto.', photo, routineText: r && routineAsText(r), history }, await ctx()));
     btn.disabled = false;
     if (!answer) return;
     await db.put('consults', { id: db.uid(), createdAt: Date.now(), text: text || '(foto)', photo, routineId: r?.id || null, answer });
@@ -409,7 +412,7 @@ async function viewNews() {
     if (!await guardKey()) return;
     const btn = $('#ngo'); btn.disabled = true;
     const focus = $('#nfocus').value.trim();
-    const text = await runAI($('#nstatus'), 'Buscando en la web… (puede tardar hasta un minuto)', async () => ai.news({ ...(await ctx()), focus }));
+    const text = await runAI($('#nstatus'), 'Buscando en la web… (puede tardar hasta un minuto)', async () => (await loadAI()).news({ ...(await ctx()), focus }));
     btn.disabled = false;
     if (!text) return;
     await db.put('news', { id: db.uid(), createdAt: Date.now(), focus, text });
@@ -471,7 +474,7 @@ async function viewSettings() {
   $('#saveKey').onclick = async () => { await db.setKV('apiKey', $('#key').value.trim()); toast('API key guardada'); };
   $('#testKey').onclick = async () => {
     await db.setKV('apiKey', $('#key').value.trim());
-    const r = await runAI($('#kstatus'), 'Probando…', () => ai.testKey());
+    const r = await runAI($('#kstatus'), 'Probando…', async () => (await loadAI()).testKey());
     if (r) $('#kstatus').innerHTML = '<p style="color:var(--ok)">✅ Funciona</p>';
   };
   $('#saveProfile').onclick = async () => {
