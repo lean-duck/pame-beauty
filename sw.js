@@ -1,5 +1,5 @@
 // Service worker: deja la app disponible sin conexión (las funciones de IA igual necesitan internet).
-const CACHE = 'pame-beauty-v2';
+const CACHE = 'pame-beauty-v3';
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/app.js', 'js/db.js', 'js/ai.js', 'js/ui.js', 'js/routine-types.js',
@@ -8,7 +8,9 @@ const SHELL = [
 ];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE)
+    .then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -26,7 +28,8 @@ self.addEventListener('fetch', e => {
 
   // Archivos propios: red primero (para recibir actualizaciones), caché si no hay conexión.
   if (url.origin === location.origin) {
-    e.respondWith(fetch(e.request).then(res => {
+    // 'no-cache' revalida con el servidor y evita que el navegador sirva una versión vieja.
+    e.respondWith(fetch(e.request, { cache: 'no-cache' }).then(res => {
       const copy = res.clone();
       caches.open(CACHE).then(c => c.put(e.request, copy));
       return res;
