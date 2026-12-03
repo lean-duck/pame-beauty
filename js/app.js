@@ -48,6 +48,10 @@ function expiryBadge(p) {
   return '';
 }
 function statusBadge(p) {
+  const gift = p.advent ? `<span class="badge gift">${icon('gift', 12)} Día ${p.advent.day}</span>` : '';
+  return gift + statusOnly(p);
+}
+function statusOnly(p) {
   if (p.status === 'por terminarse') return '<span class="badge warn">Por terminarse</span>';
   if (p.status === 'terminado') return '<span class="badge muted-badge">Terminado</span>';
   if (p.status === 'nuevo') return '<span class="badge ok">Nuevo</span>';
@@ -251,9 +255,9 @@ async function addFromPhoto(capture) {
 }
 
 async function viewAdd() {
-  setHeader('Nuevos productos', { back: true });
   if (!pendingAnalysis) { location.hash = '#/inventario'; return; }
-  const { photo } = pendingAnalysis;
+  const { photo, advent } = pendingAnalysis;
+  setHeader(advent ? `Día ${advent.day} del calendario` : 'Nuevos productos', { back: true });
   view.innerHTML = `<img class="hero-img" src="${blobURL(photo)}" alt="Foto"><div id="res"></div>`;
   const res = $('#res');
   if (!pendingAnalysis.result) {
@@ -302,12 +306,13 @@ async function viewAdd() {
         category: sel.selectedOptions[0].dataset.cat, type: sel.value, subcategory: p.subcategoria,
         status: 'nuevo', openedAt: null, notes: '',
         photo, info: p, combos: null,
+        ...(advent ? { advent: { cal: advent.cal, day: advent.day, price: null, manual: null } } : {}),
       });
       n++;
     }
     pendingAnalysis = null;
     toast(n ? `Guardado${n > 1 ? 's' : ''} ${n} producto${n > 1 ? 's' : ''} ✨` : 'No se guardó nada');
-    location.replace('#/inventario');
+    location.replace(advent ? `#/adviento/dia/${advent.day}` : '#/inventario');
   };
 }
 
@@ -332,6 +337,14 @@ async function viewProduct(id) {
         ${statusBadge(p)}${expiryBadge(p)}
       </div>
     </div>
+
+    ${p.advent ? (() => {
+      const v = adventValue(p);
+      return `<a class="card gift-card" href="#/adviento/dia/${p.advent.day}">
+        <div class="card-head">${icon('gift', 20)}<h2>Calendario de adviento · día ${p.advent.day}</h2></div>
+        <p>${v ? `Valor estimado: <strong>${ars(v.value)}</strong> <span class="muted small">(${METHOD_LABEL[v.method]})</span>` : 'Todavía sin precio. Tocá para buscarlo.'}</p>
+      </a>`;
+    })() : ''}
 
     ${i.para_que_sirve || i.como_se_usa ? `
     <div class="card">
@@ -587,6 +600,255 @@ async function viewNews() {
   };
 }
 
+// ================= CALENDARIO DE ADVIENTO =================
+// Regla de sorpresa: la app nunca busca qué trae el calendario; solo analiza y valúa lo que ya se abrió.
+const ars = n => new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 }).format(Math.round(n || 0));
+const parseARS = s => Number(String(s ?? '').replace(/[^\d,]/g, '').replace(',', '.')) || 0;
+const METHOD_LABEL = {
+  exacto: 'precio del mismo tamaño',
+  proporcional: 'proporcional al tamaño',
+  estimado: 'precio de referencia',
+  manual: 'cargado a mano',
+};
+
+// Valor del producto: manual > mismo tamaño > proporción por contenido > precio de referencia.
+function adventValue(p) {
+  const a = p.advent;
+  if (!a) return null;
+  if (a.manual) return { value: a.manual, method: 'manual' };
+  const pr = a.price;
+  if (!pr || !pr.encontrado || !(pr.precio_referencia_ars > 0)) return null;
+  const sameUnit = pr.unidad_producto === pr.unidad_referencia && pr.unidad_producto !== 'otro';
+  if (pr.metodo !== 'mismo_tamaño' && sameUnit && pr.cantidad_producto > 0 && pr.cantidad_referencia > 0) {
+    return {
+      value: pr.precio_referencia_ars * pr.cantidad_producto / pr.cantidad_referencia,
+      method: 'proporcional',
+      detail: `${ars(pr.precio_referencia_ars)} × ${pr.cantidad_producto} ${pr.unidad_producto} ÷ ${pr.cantidad_referencia} ${pr.unidad_referencia}`,
+    };
+  }
+  return { value: pr.precio_referencia_ars, method: pr.metodo === 'mismo_tamaño' ? 'exacto' : 'estimado' };
+}
+
+async function adventProducts(cal) {
+  return (await db.all('products')).filter(p => p.advent?.cal === cal.id);
+}
+
+async function viewAdvent() {
+  setHeader('Adviento', { subtitle: 'Lo que vas abriendo y cuánto vale' });
+  const cal = await db.getKV('adventCal');
+  if (!cal) return adventSetup();
+
+  const products = await adventProducts(cal);
+  const byDay = {};
+  products.forEach(p => (byDay[p.advent.day] ||= []).push(p));
+  const valued = products.map(adventValue).filter(Boolean);
+  const total = valued.reduce((s, v) => s + v.value, 0);
+  const openedDays = Object.keys(byDay).length;
+  const daysWithValue = new Set(products.filter(adventValue).map(p => p.advent.day)).size;
+  const avg = daysWithValue ? total / daysWithValue : 0;
+  const projected = avg * cal.days;
+  const pending = products.length - valued.length;
+  const diff = total - cal.price;
+  const pct = cal.price ? Math.min(100, Math.round(total / cal.price * 100)) : 0;
+  const now = new Date();
+  const today = now.getMonth() === 11 ? now.getDate() : 0;
+
+  view.innerHTML = `
+    <div class="hero gift-hero">
+      <p class="hero-kicker">${icon('gift', 16)} ${esc(cal.name)}</p>
+      <div class="hero-stats">
+        <div><strong>${ars(cal.price)}</strong><span>pagaste</span></div>
+        <div><strong>${ars(total)}</strong><span>valor descubierto</span></div>
+        <div><strong>${openedDays}/${cal.days}</strong><span>días abiertos</span></div>
+      </div>
+      <div class="hero-bar"><div style="width:${pct}%"></div></div>
+      <p class="hero-foot">${cal.price ? (diff >= 0
+        ? `¡Ya recuperaste lo que pagaste y te sobran <strong>${ars(diff)}</strong>!`
+        : `Llevás el <strong>${pct}%</strong> de lo que pagaste · faltan ${ars(-diff)}`) : 'Cargá cuánto pagaste para calcular el costo.'}</p>
+    </div>
+
+    ${valued.length ? `
+    <div class="card">
+      <div class="card-head">${icon('tag', 20)}<h2>Las cuentas</h2></div>
+      <div class="kv"><span>Costo por día (lo que pagaste ÷ ${cal.days})</span><strong>${ars(cal.price / cal.days)}</strong></div>
+      <div class="kv"><span>Valor promedio por día abierto</span><strong>${ars(avg)}</strong></div>
+      <div class="kv"><span>Proyección al día ${cal.days} si sigue así</span><strong>${ars(projected)}</strong></div>
+      <div class="kv total"><span>${projected >= cal.price ? 'Ganancia estimada' : 'Diferencia estimada'}</span>
+        <strong class="${projected >= cal.price ? 'ok-text' : 'warn-text'}">${projected >= cal.price ? '+' : '−'}${ars(Math.abs(projected - cal.price))}</strong></div>
+      ${pending ? `<p class="muted small">${pending} producto${pending > 1 ? 's' : ''} todavía sin precio: no entra${pending > 1 ? 'n' : ''} en la cuenta.</p>` : ''}
+    </div>` : ''}
+
+    <div class="secret">🤫 La app no busca ni muestra qué trae el calendario: solo analiza lo que ya abriste.</div>
+
+    <div class="days">
+      ${Array.from({ length: cal.days }, (_, k) => k + 1).map(d => {
+        const ps = byDay[d];
+        if (ps) {
+          const v = ps.map(adventValue).filter(Boolean).reduce((s, x) => s + x.value, 0);
+          const ph = ps.find(p => p.photo);
+          return `<a class="day open" href="#/adviento/dia/${d}">
+            ${ph ? `<img src="${blobURL(ph.photo)}" alt="">` : ''}
+            <span class="dn">${d}</span>
+            <span class="dv">${v ? ars(v) : '…'}</span>
+          </a>`;
+        }
+        return `<a class="day ${d === today ? 'today' : ''}" href="#/adviento/dia/${d}"><span class="dn">${d}</span>${d === today ? '<span class="dt">hoy</span>' : ''}</a>`;
+      }).join('')}
+    </div>
+
+    <details class="card settings-det">
+      <summary>${icon('gear', 18)} Datos del calendario</summary>
+      <label for="calName">Nombre</label><input type="text" id="calName" value="${esc(cal.name)}">
+      <div class="two">
+        <div><label for="calPrice">Precio pagado ($)</label><input type="text" inputmode="numeric" id="calPrice" value="${cal.price || ''}"></div>
+        <div><label for="calDays">Días</label><select id="calDays">${[12, 24, 25].map(n => `<option ${cal.days === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" id="calSave">Guardar</button>
+        <span class="spacer"></span>
+        <button class="link-btn" id="calNew">Empezar otro calendario</button>
+      </div>
+    </details>
+  `;
+  $('#calSave').onclick = async () => {
+    cal.name = $('#calName').value.trim() || cal.name;
+    cal.price = parseARS($('#calPrice').value);
+    cal.days = Number($('#calDays').value);
+    await db.setKV('adventCal', cal);
+    toast('Guardado');
+    viewAdvent();
+  };
+  $('#calNew').onclick = async () => {
+    if (!confirm('¿Empezar un calendario nuevo? Los productos del actual quedan en el neceser.')) return;
+    await db.setKV('adventCal', null);
+    viewAdvent();
+  };
+}
+
+function adventSetup() {
+  view.innerHTML = `
+    <div class="empty">
+      <div class="empty-ico">${icon('gift', 40)}</div>
+      <h3>Calendario de adviento</h3>
+      <p>Cada día que abras una ventanita, sacale una foto: la app reconoce el producto, lo suma a tu neceser y busca cuánto sale en Argentina para calcular si el calendario valió la pena.</p>
+      <p class="small">🤫 Nunca busca qué trae el calendario: la sorpresa queda intacta.</p>
+    </div>
+    <div class="card">
+      <label for="calName">Nombre</label>
+      <input type="text" id="calName" placeholder="Ej: Calendario 2026" value="Calendario ${new Date().getFullYear()}">
+      <div class="two">
+        <div><label for="calPrice">Precio pagado ($)</label><input type="text" inputmode="numeric" id="calPrice" placeholder="Ej: 85000"></div>
+        <div><label for="calDays">Días</label><select id="calDays"><option>12</option><option selected>24</option><option>25</option></select></div>
+      </div>
+      <button class="btn block" id="calCreate" style="margin-top:14px">Empezar</button>
+    </div>`;
+  $('#calCreate').onclick = async () => {
+    await db.setKV('adventCal', {
+      id: db.uid(), createdAt: Date.now(),
+      name: $('#calName').value.trim() || 'Calendario de adviento',
+      price: parseARS($('#calPrice').value),
+      days: Number($('#calDays').value),
+    });
+    viewAdvent();
+  };
+}
+
+function adventItemHTML(p) {
+  const v = adventValue(p);
+  const pr = p.advent.price;
+  const busy = p.advent.searching;
+  return `
+    <div class="card adv-item" data-pid="${p.id}">
+      <a class="item flat" href="#/producto/${p.id}">
+        ${thumb(p)}
+        <div class="item-body">
+          <div class="item-name">${esc(p.name)}</div>
+          <div class="item-sub">${esc(p.brand || 'Sin marca')}${p.info?.contenido_neto ? ' · ' + esc(p.info.contenido_neto) : ''}</div>
+        </div>
+        <span class="chev">${icon('chevron', 18)}</span>
+      </a>
+      <div class="price-box" id="pb-${p.id}">
+        ${busy ? loading('Buscando el precio en Argentina…') : v ? `
+          <div class="price-main"><strong>${ars(v.value)}</strong><span class="tag">${METHOD_LABEL[v.method]}</span></div>
+          ${v.detail ? `<p class="muted small">${esc(v.detail)}</p>` : ''}
+          ${pr?.nota && v.method !== 'manual' ? `<p class="muted small">${esc(pr.nota)}</p>` : ''}
+          ${pr?.url && v.method !== 'manual' ? `<a class="small src" href="${esc(pr.url)}" target="_blank" rel="noopener">${icon('link', 14)} ${esc(pr.tienda || 'Ver fuente')}</a>` : ''}
+        ` : p.advent.priceError ? `<div class="banner">${icon('alert', 18)}<span>${esc(p.advent.priceError)}</span></div>`
+          : pr && !pr.encontrado ? `<p class="muted">No encontré un precio confiable. Cargalo a mano si lo sabés.</p>` : ''}
+      </div>
+      <div class="price-edit">
+        <input type="text" inputmode="numeric" placeholder="Precio a mano ($)" value="${p.advent.manual || ''}" data-manual="${p.id}" aria-label="Precio a mano">
+        <button class="btn secondary" data-savemanual="${p.id}">Usar</button>
+        <button class="btn ghost icon-only" data-research="${p.id}" aria-label="Buscar precio de nuevo" ${busy ? 'disabled' : ''}>${icon('refresh', 18)}</button>
+      </div>
+    </div>`;
+}
+
+async function viewAdventDay(day) {
+  const cal = await db.getKV('adventCal');
+  if (!cal) { location.hash = '#/adviento'; return; }
+  setHeader(`Día ${day}`, { back: true, subtitle: cal.name });
+  const products = (await adventProducts(cal)).filter(p => p.advent.day === day);
+
+  const render = () => {
+    const total = products.map(adventValue).filter(Boolean).reduce((s, v) => s + v.value, 0);
+    view.innerHTML = `
+      ${products.length ? `
+        <div class="day-total"><span>Valor del día</span><strong>${ars(total)}</strong></div>
+        ${products.map(adventItemHTML).join('')}
+        <p class="muted small" style="text-align:center">¿Venía algo más en esta ventanita?</p>` : `
+        <div class="empty">
+          <div class="empty-ico">${icon('gift', 40)}</div>
+          <h3>Ventanita ${day}</h3>
+          <p>Cuando la abras, sacale una foto a lo que vino (con la etiqueta a la vista).</p>
+        </div>`}
+      <div class="row center">
+        <button class="btn" id="dCam">${icon('camera', 20)} Sacar foto</button>
+        <button class="btn secondary" id="dGal">${icon('image', 20)} Galería</button>
+      </div>`;
+    $('#dCam').onclick = () => addAdventPhoto(cal, day, 'environment');
+    $('#dGal').onclick = () => addAdventPhoto(cal, day);
+    view.querySelectorAll('[data-savemanual]').forEach(b => b.onclick = async () => {
+      const p = products.find(x => x.id === b.dataset.savemanual);
+      p.advent.manual = parseARS(view.querySelector(`[data-manual="${p.id}"]`).value) || null;
+      await db.put('products', p);
+      toast(p.advent.manual ? 'Precio guardado' : 'Se usa el precio buscado');
+      render();
+    });
+    view.querySelectorAll('[data-research]').forEach(b => b.onclick = () => lookup(products.find(x => x.id === b.dataset.research)));
+  };
+
+  const lookup = async p => {
+    if (!await guardKey()) return;
+    p.advent.searching = true; p.advent.priceError = null;
+    render();
+    try {
+      const res = await (await loadAI()).priceLookup(p);
+      p.advent.price = { ...res, at: Date.now() };
+    } catch (e) {
+      p.advent.priceError = e.message;
+    }
+    delete p.advent.searching;
+    await db.put('products', p);
+    render();
+  };
+
+  render();
+  // Buscar automáticamente el precio de lo recién cargado (uno por vez).
+  for (const p of products.filter(x => !x.advent.price && !x.advent.priceError && !x.advent.manual)) {
+    if (location.hash !== `#/adviento/dia/${day}`) break;
+    await lookup(p);
+  }
+}
+
+async function addAdventPhoto(cal, day, capture) {
+  if (!await guardKey()) return;
+  const file = await pickFile({ capture });
+  if (!file) return;
+  pendingAnalysis = { photo: await compressImage(file), result: null, advent: { cal: cal.id, day } };
+  location.hash = '#/agregar';
+}
+
 // ================= AJUSTES =================
 function profileFieldHTML(f, profile) {
   const val = profile[f.id];
@@ -715,7 +977,7 @@ async function route() {
   const [path, query = ''] = location.hash.slice(1).split('?');
   const parts = path.split('/').filter(Boolean);
   const params = new URLSearchParams(query);
-  const tab = { producto: 'inventario', agregar: 'inventario', rutina: 'rutinas' }[parts[0]] || parts[0] || 'inventario';
+  const tab = { producto: 'inventario', agregar: pendingAnalysis?.advent ? 'adviento' : 'inventario', rutina: 'rutinas' }[parts[0]] || parts[0] || 'inventario';
   document.querySelectorAll('.tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === tab));
   try {
     switch (parts[0]) {
@@ -725,6 +987,7 @@ async function route() {
       case 'rutina': return await viewRoutine(parts[1]);
       case 'consultas': return await viewConsults(params);
       case 'novedades': return await viewNews();
+      case 'adviento': return parts[1] === 'dia' ? await viewAdventDay(Number(parts[2])) : await viewAdvent();
       case 'ajustes': return await viewSettings();
       default: return await viewInventory();
     }

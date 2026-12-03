@@ -9,6 +9,7 @@ PWA personal de maquillaje, piel y pelo. Los datos se guardan solo en el celular
 - **Rutinas:** piel de mañana y de noche, maquillaje, pelo y cuidados semanales, armadas solo con lo que ella tiene.
 - **Consultas:** feedback a partir de una foto del resultado o de una pregunta, con historial.
 - **Novedades:** búsqueda web de lanzamientos recientes de sus marcas y cómo encajarían con lo que ya tiene.
+- **Calendario de adviento:** cada ventanita se fotografía, el producto se suma al neceser y se busca su precio en Argentina (con proporción por tamaño si el mini no se vende) para calcular cuánto valió el calendario. Nunca busca el contenido del calendario, para no arruinar la sorpresa.
 - **Copia de seguridad:** se descarga un `.json` con todo, incluidas las fotos, y se puede restaurar.
 
 ## Estructura

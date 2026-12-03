@@ -2,6 +2,21 @@
 // type: 'single' (una opción) | 'multi' (varias + texto libre) | 'text'
 export const PROFILE_SECTIONS = [
   {
+    title: 'Sobre vos', icon: 'heart',
+    fields: [
+      {
+        id: 'sex', label: 'Sexo', type: 'single',
+        options: ['Femenino', 'Masculino'],
+        help: `<p>Se usa para adaptar las recomendaciones a las diferencias de la piel y el pelo:</p>
+          <ul>
+            <li><strong>Piel masculina:</strong> suele ser más gruesa y más grasa (más sebo y poros más visibles), y el afeitado la irrita y sensibiliza; conviene sumar productos calmantes y post-afeitado.</li>
+            <li><strong>Piel femenina:</strong> suele ser más fina y cambia con el ciclo hormonal (brotes, sensibilidad), el embarazo y la menopausia.</li>
+          </ul>
+          <p>Son tendencias generales: el tipo de piel que marques abajo pesa más que esto.</p>`,
+      },
+    ],
+  },
+  {
     title: 'Piel', icon: 'face',
     fields: [
       {

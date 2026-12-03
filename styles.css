@@ -90,7 +90,7 @@ main { padding: 4px 16px 16px; max-width: 720px; margin: 0 auto; }
 /* ---------- Tabbar ---------- */
 .tabbar {
   position: fixed; bottom: 0; left: 0; right: 0; z-index: 20;
-  display: grid; grid-template-columns: repeat(5, 1fr);
+  display: grid; grid-template-columns: repeat(6, 1fr);
   height: calc(var(--tabbar-h) + env(safe-area-inset-bottom));
   padding: 6px 6px env(safe-area-inset-bottom);
   background: color-mix(in srgb, var(--card) 92%, transparent);
@@ -99,9 +99,9 @@ main { padding: 4px 16px 16px; max-width: 720px; margin: 0 auto; }
 }
 .tabbar a {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
-  font-size: .7rem; font-weight: 600; color: var(--muted); text-decoration: none;
+  font-size: .66rem; font-weight: 600; color: var(--muted); text-decoration: none; white-space: nowrap;
 }
-.tabbar .ti { display: flex; align-items: center; justify-content: center; width: 52px; height: 30px; border-radius: 999px; transition: background .2s; }
+.tabbar .ti { display: flex; align-items: center; justify-content: center; width: 46px; height: 30px; border-radius: 999px; transition: background .2s; }
 .tabbar a.active { color: var(--primary); }
 .tabbar a.active .ti { background: var(--primary-soft); }
 
@@ -371,3 +371,65 @@ label, .label { display: block; font-weight: 600; font-size: .85rem; margin: 12p
 @media (min-width: 720px) {
   .topbar { padding-left: max(16px, calc(50% - 344px)); padding-right: max(16px, calc(50% - 344px)); }
 }
+
+/* ---------- Calendario de adviento ---------- */
+.btn.ghost { background: transparent; color: var(--primary); border: 1px solid var(--border); box-shadow: none; }
+.row.center { justify-content: center; margin: 8px 0 16px; }
+.warn-text { color: var(--warn); }
+.badge.gift { background: #fde7d9; color: #b4532a; }
+@media (prefers-color-scheme: dark) { .badge.gift { background: #3d2618; color: #f5ad84; } }
+
+.gift-hero { background: radial-gradient(120% 140% at 0% 0%, #f6b38f 0%, #d9577c 50%, #7c2448 100%); }
+.hero-kicker { display: flex; align-items: center; gap: 6px; margin: 0 0 12px; font-weight: 600; font-size: .9rem; opacity: .95; }
+.gift-hero .hero-stats strong { font-size: 1.3rem; }
+.hero-bar { height: 8px; border-radius: 999px; background: rgba(255, 255, 255, .25); overflow: hidden; }
+.hero-bar div { height: 100%; background: #fff; border-radius: 999px; }
+.hero-foot { margin: 10px 0 0; font-size: .88rem; }
+
+.kv { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--border); font-size: .92rem; }
+.card-head + .kv { border-top: 0; }
+.kv span { color: var(--muted); }
+.kv.total { font-size: 1rem; }
+.kv.total span { color: var(--text); font-weight: 600; }
+
+.secret {
+  text-align: center; font-size: .85rem; color: var(--muted); margin: 6px 0 14px;
+  padding: 10px 14px; border: 1px dashed var(--border); border-radius: var(--radius-sm);
+}
+
+.days { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; }
+@media (min-width: 520px) { .days { grid-template-columns: repeat(6, 1fr); } }
+.day {
+  position: relative; aspect-ratio: 1; border-radius: 16px; overflow: hidden;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-decoration: none; color: var(--primary); font-weight: 700;
+  background: repeating-linear-gradient(135deg, var(--card) 0 10px, var(--card-2) 10px 20px);
+  border: 1.5px dashed color-mix(in srgb, var(--primary) 35%, transparent);
+}
+.day .dn { font-family: var(--font-display); font-size: 1.5rem; line-height: 1; position: relative; }
+.day .dt { font-size: .65rem; text-transform: uppercase; letter-spacing: .08em; margin-top: 4px; }
+.day.today { border-style: solid; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.day.open { border: 0; color: #fff; background: var(--primary); }
+.day.open img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.day.open::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,.05), rgba(0,0,0,.55)); }
+.day.open .dn { position: absolute; top: 6px; left: 8px; font-size: 1.05rem; z-index: 1; }
+.day.open .dv { position: absolute; bottom: 6px; left: 6px; right: 6px; z-index: 1; font-size: .68rem; text-align: center; font-weight: 600; }
+
+.settings-det summary { display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; list-style: none; }
+.settings-det summary::-webkit-details-marker { display: none; }
+.gift-card { display: block; text-decoration: none; color: inherit; }
+.gift-card .card-head { color: #c4602f; }
+
+.day-total {
+  display: flex; justify-content: space-between; align-items: baseline; margin: 6px 4px 12px;
+}
+.day-total strong { font-family: var(--font-display); font-size: 1.8rem; color: var(--primary); }
+.adv-item { padding: 6px 12px 12px; }
+.item.flat { padding: 8px 0; border: 0; }
+.price-box { padding: 8px 0 4px; border-top: 1px solid var(--border); }
+.price-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.price-main strong { font-size: 1.35rem; }
+.src { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; }
+.price-edit { display: flex; gap: 8px; margin-top: 8px; }
+.price-edit input { flex: 1; min-width: 0; padding: 10px 12px; }
+.price-edit .btn { padding: 10px 14px; }

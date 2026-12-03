@@ -12,7 +12,9 @@ const MODEL = 'claude-opus-5-5';
 const BASE_SYSTEM = `Sos la asesora personal de belleza de Pame: maquillaje, cuidado de la piel y cuidado del pelo.
 Hablás en español rioplatense, cálida y directa, sin vueltas ni relleno.
 Das consejos prácticos y seguros: si algo puede irritar, mezclarse mal o requiere consultar a un dermatólogo, lo decís con claridad.
-No inventás datos de productos: si no estás segura de algo (ingredientes exactos, tono), lo aclarás.`;
+No inventás datos de productos: si no estás segura de algo (ingredientes exactos, tono), lo aclarás.
+Si el perfil indica el sexo, adaptá las recomendaciones a las diferencias de piel y pelo (por ejemplo, afeitado y piel más grasa en hombres; cambios hormonales en mujeres), sin estereotipos de estilo.
+REGLA DE SORPRESA: Pame tiene un calendario de adviento y quiere que cada día sea sorpresa. Nunca busques, menciones ni adelantes el contenido de calendarios de adviento, ni sugieras productos "que podrían venir" en uno. Solo hablás de productos que ya están en su inventario.`;
 
 export class AIError extends Error {}
 
@@ -111,6 +113,7 @@ const PRODUCT_SCHEMA = obj({
   subcategoria: str,
   tipo: { type: 'string', enum: ALL_TYPE_IDS },
   tono_o_variante: str,
+  contenido_neto: str,
   confianza: { type: 'string', enum: ['alta', 'media', 'baja'] },
   para_que_sirve: str,
   como_se_usa: str,
@@ -133,6 +136,7 @@ Para cada uno completá la ficha. Leé con atención las etiquetas para marca, n
 - "tipo": el id que mejor corresponda de esta lista, y que sea de la misma "categoria":
 ${TYPE_GUIDE}
 - "como_se_usa": pasos breves y concretos, cantidad y técnica.
+- "contenido_neto": cantidad que figura en el envase con su unidad (ej. "15 ml", "4 g", "2 x 1,5 ml"); "" si no se ve.
 - "vence_abierto_meses": el PAO del envase si se ve (ej. 12M → 12); si no, una estimación típica; 0 si no aplica.
 - "posible_duplicado_id": si coincide con un producto que ya está en el inventario, poné su id; si no, "".
 - Si algo no se puede leer, usá "" y bajá la confianza.
@@ -231,6 +235,55 @@ Al final, "### Vale la pena mirar" con tus 2 recomendaciones principales y por q
     content: `${profileText(profile)}\n\nMarcas que usa: ${brands.join(', ') || 'todavía no cargó productos'}\n` +
       `Categorías de su inventario: ${[...new Set(products.map(p => p.category))].join(', ') || '-'}\n` +
       `Foco pedido: ${focus || 'general'}`,
+  });
+}
+
+// ---------- Precio en Argentina (calendario de adviento) ----------
+// Paso 1: búsqueda web en texto libre. Paso 2: extracción a JSON sin herramientas
+// (las respuestas estructuradas no se combinan con las citas de la búsqueda).
+const PRICE_SCHEMA = obj({
+  encontrado: { type: 'boolean' },
+  cantidad_producto: { type: 'number' },
+  unidad_producto: { type: 'string', enum: ['ml', 'g', 'unidades', 'otro'] },
+  precio_referencia_ars: { type: 'number' },
+  cantidad_referencia: { type: 'number' },
+  unidad_referencia: { type: 'string', enum: ['ml', 'g', 'unidades', 'otro'] },
+  metodo: { type: 'string', enum: ['mismo_tamaño', 'proporcional', 'estimado'] },
+  tienda: str,
+  url: str,
+  nota: str,
+});
+
+export async function priceLookup(product) {
+  const i = product.info || {};
+  const today = new Date().toLocaleDateString('es-AR', { year: 'numeric', month: 'long', day: 'numeric' });
+  const desc = `Producto: ${product.name}\nMarca: ${product.brand || 'desconocida'}\n` +
+    `Tono / variante: ${product.shade || '-'}\nTipo: ${product.subcategory || product.category}\n` +
+    `Contenido del envase que tiene Pame: ${i.contenido_neto || 'no se ve en la foto'}`;
+
+  const research = await ask({
+    effort: 'medium',
+    tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 5, user_location: { type: 'approximate', country: 'AR' } }],
+    system: `Hoy es ${today}. Tu única tarea: averiguar el precio ACTUAL en Argentina, en pesos, de UN producto puntual.
+- Buscá solo este producto por marca y nombre. No busques calendarios de adviento ni sus contenidos (regla de sorpresa).
+- Priorizá tiendas argentinas: tienda oficial de la marca, Sephora Argentina, Farmacity, Pigmento, Perfumerías Rouge, Juleriaque, tiendas oficiales en Mercado Libre.
+- Si el tamaño que tiene Pame (mini / travel) se vende, usá ese precio. Si no, buscá el tamaño estándar y anotá su contenido exacto (ml, g o unidades) para hacer la proporción.
+- Si no se vende en Argentina, usá el precio de la tienda oficial en otro país y convertilo a pesos con la cotización oficial vigente que encuentres, aclarándolo.
+- Si no encontrás el producto exacto, usá uno equivalente de la misma marca y línea como referencia, aclarándolo.
+Respondé breve: tienda, URL, precio en ARS, contenido del tamaño de referencia, contenido del producto de Pame y cualquier aclaración.`,
+    content: desc,
+  });
+
+  return ask({
+    effort: 'low',
+    schema: PRICE_SCHEMA,
+    system: `Extraé los datos del precio a partir de la investigación. Reglas:
+- "cantidad_producto"/"unidad_producto": contenido del envase de Pame (0 y "otro" si no se sabe).
+- "precio_referencia_ars": precio en pesos del producto de referencia (número, sin separadores; 0 si no hay).
+- "cantidad_referencia"/"unidad_referencia": contenido de ese producto de referencia.
+- "metodo": "mismo_tamaño" si el precio corresponde al mismo tamaño que tiene Pame; "proporcional" si es de otro tamaño y ambos contenidos se conocen en la misma unidad; "estimado" en cualquier otro caso.
+- "nota": una línea explicando de dónde sale el valor (ej. "Tamaño estándar 50 ml a $45.000 en Sephora; proporción a 15 ml").`,
+    content: `${desc}\n\nInvestigación:\n${research}`,
   });
 }
 
