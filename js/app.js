@@ -114,9 +114,45 @@ async function analyzeIngredients(p) {
 }
 
 const catColor = c => TAXONOMY[c]?.color || 'slate';
-const thumb = (p, cls = 'thumb') => p.photo
-  ? `<img class="${cls}" src="${blobURL(p.photo)}" alt="" loading="lazy">`
+// Foto a mostrar: la oficial de la web (si la hay y se eligió) o la que sacó Pame.
+const usesWeb = p => !!p.webImage && p.photoPref !== 'own';
+function photoImg(p, cls = '', extra = '') {
+  const own = p.photo ? blobURL(p.photo) : '';
+  if (usesWeb(p)) {
+    const w = p.webImage;
+    const src = w.blob ? blobURL(w.blob) : w.url;
+    const fb = own ? `this.onerror=null;this.src='${own}'` : `this.onerror=null;this.style.visibility='hidden'`;
+    return `<img class="${cls} webimg" src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="${fb}" ${extra}>`;
+  }
+  return own ? `<img class="${cls}" src="${own}" alt="" loading="lazy" ${extra}>` : '';
+}
+const hasPhoto = p => !!(p.photo || usesWeb(p));
+const thumb = (p, cls = 'thumb') => hasPhoto(p)
+  ? photoImg(p, cls)
   : `<div class="${cls} noimg c-${catColor(categoryOf(p))}">${icon('bottle', 22)}</div>`;
+
+// Busca la foto oficial y se queda con la primera URL que realmente carga.
+const loadsAsImage = url => new Promise(res => {
+  const im = new Image(); im.referrerPolicy = 'no-referrer';
+  const t = setTimeout(() => res(false), 12000);
+  im.onload = () => { clearTimeout(t); res(im.naturalWidth > 80); };
+  im.onerror = () => { clearTimeout(t); res(false); };
+  im.src = url;
+});
+async function findWebImage(p) {
+  const r = await (await loadAI()).productImage(p);
+  for (const url of (r.imagenes || []).filter(u => /^https:\/\//.test(u))) {
+    if (!await loadsAsImage(url)) continue;
+    let blob = null; // si la tienda lo permite (CORS), se guarda una copia para usar sin conexión y en la copia de seguridad
+    try { const res = await fetch(url, { mode: 'cors', referrerPolicy: 'no-referrer' }); if (res.ok) { const b = await res.blob(); if (b.type.startsWith('image/')) blob = b; } } catch { /* queda solo la URL */ }
+    p.webImage = { url, blob, page: r.pagina, source: r.fuente, match: r.coincidencia, at: Date.now() };
+    p.photoPref = 'web';
+    const fresh = (await db.get('products', p.id)) || p; // no pisar cambios hechos mientras se buscaba
+    await db.put('products', { ...fresh, webImage: p.webImage, photoPref: 'web', webImageMissing: false });
+    return true;
+  }
+  return false;
+}
 
 async function guardKey() {
   if (await db.getKV('apiKey')) return true;
@@ -233,7 +269,14 @@ async function viewInventory() {
         ${isPregnancyStage(currentProfile) ? `<p class="small">Marcaste <strong>${esc(currentProfile.pregnancy.toLowerCase())}</strong>: los productos que conviene pausar se marcan en rojo.</p>` : ''}
         <div id="bulkStatus"></div>
         ${done < active.length ? `<button class="btn secondary block" id="bulkIng">Analizar los que faltan (${active.length - done})</button>` : ''}
-      </div>`;
+      </div>
+      ${(() => { const noImg = active.filter(p => !p.webImage && !p.webImageMissing).length; return noImg ? `
+      <div class="card">
+        <div class="card-head">${icon('image', 20)}<h2>Fotos oficiales</h2></div>
+        <p class="muted">${noImg} producto${noImg > 1 ? 's' : ''} con tu foto nada más. La app puede buscar la foto oficial de la web (tu foto queda guardada y podés volver a ella).</p>
+        <div id="imgStatus"></div>
+        <button class="btn secondary block" id="bulkImg">Traer fotos oficiales (${noImg})</button>
+      </div>` : ''; })()}`;
     })() : ''}
 
     ${active.length >= 2 ? `
@@ -274,6 +317,22 @@ async function viewInventory() {
       try { await analyzeIngredients(p); ok++; } catch (e) { fail++; console.warn(p.name, e); }
     }
     toast(`Listo: ${ok} analizados${fail ? `, ${fail} con error` : ''}`);
+    if (location.hash.startsWith('#/inventario') || location.hash === '') viewInventory();
+  };
+  const bulkImg = $('#bulkImg');
+  if (bulkImg) bulkImg.onclick = async () => {
+    if (!await guardKey()) return;
+    const todo = active.filter(p => !p.webImage && !p.webImageMissing);
+    if (!confirm(`Se van a buscar las fotos de ${todo.length} productos, uno por uno. Puede tardar unos minutos. ¿Seguir?`)) return;
+    bulkImg.disabled = true;
+    const status = $('#imgStatus');
+    let ok = 0;
+    for (const [n, p] of todo.entries()) {
+      if (!location.hash.startsWith('#/inventario') && location.hash !== '') break;
+      status.innerHTML = loading(`Buscando ${n + 1} de ${todo.length}: ${p.name}…`);
+      try { if (await findWebImage(p)) ok++; else { p.webImageMissing = true; await db.put('products', p); } } catch (e) { console.warn(p.name, e); }
+    }
+    toast(`Listo: ${ok} foto${ok === 1 ? '' : 's'} encontrada${ok === 1 ? '' : 's'}`);
     if (location.hash.startsWith('#/inventario') || location.hash === '') viewInventory();
   };
   const reviewBtn = $('#reviewBtn');
@@ -391,11 +450,13 @@ async function viewAdd() {
   `;
   $('#saveBtn').onclick = async () => {
     let n = 0;
+    const saved = [];
     for (const [i, p] of productos.entries()) {
       if (!$(`#ok${i}`).checked) continue;
       const sel = $(`#t${i}`);
+      const id = db.uid();
       await db.put('products', {
-        id: db.uid(), createdAt: Date.now() + i,
+        id, createdAt: Date.now() + i,
         name: $(`#n${i}`).value.trim() || p.nombre,
         brand: $(`#b${i}`).value.trim(),
         shade: $(`#s${i}`).value.trim(),
@@ -404,12 +465,26 @@ async function viewAdd() {
         photo, info: p, combos: null,
         ...(advent ? { advent: { cal: advent.cal, day: advent.day, price: null, manual: null } } : {}),
       });
+      saved.push(id);
       n++;
     }
     pendingAnalysis = null;
     toast(n ? `Guardado${n > 1 ? 's' : ''} ${n} producto${n > 1 ? 's' : ''} ✨` : 'No se guardó nada');
-    location.replace(advent ? `#/adviento/dia/${advent.day}` : '#/inventario');
+    location.replace(advent ? `#/adviento/${advent.cal}/dia/${advent.day}` : '#/inventario');
+    backgroundImages(saved);
   };
+}
+
+// Después de guardar, busca la foto oficial de lo nuevo en segundo plano (si hay API key).
+async function backgroundImages(ids) {
+  if (!ids.length || !await db.getKV('apiKey')) return;
+  for (const id of ids) {
+    const p = await db.get('products', id);
+    if (!p || p.webImage) continue;
+    try { if (!await findWebImage(p)) { p.webImageMissing = true; await db.put('products', p); } } catch (e) { console.warn('foto', e); continue; }
+    const h = location.hash;
+    if (h === '' || h.startsWith('#/inventario') || h === `#/producto/${id}`) route();
+  }
 }
 
 async function viewProduct(id) {
@@ -417,13 +492,23 @@ async function viewProduct(id) {
   if (!p) { location.hash = '#/inventario'; return; }
   const cat = categoryOf(p), t = typeOf(p);
   currentProfile = normalizeProfile(await db.getKV('profile', {}));
+  const calName = p.advent ? (await getCal(p.advent.cal))?.name : '';
   setHeader(p.name, { back: true, subtitle: p.brand || '' });
   const i = p.info || {};
   const e = expiry(p);
   view.innerHTML = `
     <div class="product-hero">
-      ${p.photo ? `<img src="${blobURL(p.photo)}" alt="">` : `<div class="noimg big c-${catColor(cat)}">${icon('bottle', 48)}</div>`}
+      ${hasPhoto(p) ? photoImg(p) : `<div class="noimg big c-${catColor(cat)}">${icon('bottle', 48)}</div>`}
     </div>
+    <div class="photo-bar">
+      ${p.webImage && p.photo ? `<div class="seg" role="group" aria-label="Foto a mostrar">
+        <button class="${usesWeb(p) ? 'on' : ''}" data-pref="web">Foto oficial</button>
+        <button class="${usesWeb(p) ? '' : 'on'}" data-pref="own">Mi foto</button></div>` : ''}
+      <span class="spacer"></span>
+      <button class="link-btn" id="webImgBtn">${icon('image', 16)} ${p.webImage ? 'Buscar otra' : 'Traer foto oficial'}</button>
+      <button class="link-btn" id="retakeBtn">${icon('camera', 16)} ${p.photo ? 'Cambiar mi foto' : 'Sacar foto'}</button>
+    </div>
+    ${p.webImage && usesWeb(p) ? `<p class="muted small photo-src">Foto de ${esc(p.webImage.source || 'la web')}${p.webImage.match === 'similar' ? ' (producto parecido)' : ''}${p.webImage.page ? ` · <a href="${esc(p.webImage.page)}" target="_blank" rel="noopener">ver página</a>` : ''}</p>` : ''}
     <div class="product-head">
       <h2>${esc(p.name)}</h2>
       <p class="muted">${esc(p.brand || 'Sin marca')}${p.shade ? ' · ' + esc(p.shade) : ''}</p>
@@ -437,8 +522,8 @@ async function viewProduct(id) {
 
     ${p.advent ? (() => {
       const v = adventValue(p);
-      return `<a class="card gift-card" href="#/adviento/dia/${p.advent.day}">
-        <div class="card-head">${icon('gift', 20)}<h2>Calendario de adviento · día ${p.advent.day}</h2></div>
+      return `<a class="card gift-card" href="#/adviento/${p.advent.cal}/dia/${p.advent.day}">
+        <div class="card-head">${icon('gift', 20)}<h2>${esc(calName || 'Calendario de adviento')} · día ${p.advent.day}</h2></div>
         <p>${v ? `Valor estimado: <strong>${ars(v.value)}</strong> <span class="muted small">(${METHOD_LABEL[v.method]})</span>` : 'Todavía sin precio. Tocá para buscarlo.'}</p>
       </a>`;
     })() : ''}
@@ -489,6 +574,23 @@ async function viewProduct(id) {
       </div>
     </div>
   `;
+  view.querySelectorAll('[data-pref]').forEach(b => b.onclick = async () => {
+    p.photoPref = b.dataset.pref; await db.put('products', p); viewProduct(id);
+  });
+  $('#webImgBtn').onclick = async () => {
+    if (!await guardKey()) return;
+    const btn = $('#webImgBtn'); btn.disabled = true; btn.textContent = 'Buscando foto…';
+    try {
+      toast(await findWebImage(p) ? 'Foto oficial encontrada' : 'No encontré una foto que cargue bien');
+    } catch (e) { toast(e.message); }
+    viewProduct(id);
+  };
+  $('#retakeBtn').onclick = async () => {
+    const f = await pickFile();
+    if (!f) return;
+    p.photo = await compressImage(f); p.photoPref = 'own';
+    await db.put('products', p); toast('Foto actualizada'); viewProduct(id);
+  };
   $('#ingBtn').onclick = async () => {
     if (!await guardKey()) return;
     const btn = $('#ingBtn'); btn.disabled = true;
@@ -740,29 +842,91 @@ function adventValue(p) {
   return { value: pr.precio_referencia_ars, method: pr.metodo === 'mismo_tamaño' ? 'exacto' : 'estimado' };
 }
 
+// Varios calendarios a la vez: se guardan en la lista 'adventCals'.
+async function getCals() {
+  let cals = await db.getKV('adventCals');
+  if (!cals) { // migrar el formato viejo (un solo calendario)
+    const old = await db.getKV('adventCal');
+    cals = old ? [old] : [];
+    if (old) { await db.setKV('adventCals', cals); await db.setKV('adventCal', null); }
+  }
+  return cals;
+}
+const saveCals = cals => db.setKV('adventCals', cals);
+async function getCal(id) { return (await getCals()).find(c => c.id === id); }
+const calLink = (cal, day) => `#/adviento/${cal.id}${day ? `/dia/${day}` : ''}`;
+const todayInDecember = () => { const n = new Date(); return n.getMonth() === 11 ? n.getDate() : 0; };
+
 async function adventProducts(cal) {
   return (await db.all('products')).filter(p => p.advent?.cal === cal.id);
 }
 
-async function viewAdvent() {
-  setHeader('Adviento', { subtitle: 'Lo que vas abriendo y cuánto vale' });
-  const cal = await db.getKV('adventCal');
-  if (!cal) return adventSetup();
-
-  const products = await adventProducts(cal);
+function calStats(cal, products) {
   const byDay = {};
   products.forEach(p => (byDay[p.advent.day] ||= []).push(p));
   const valued = products.map(adventValue).filter(Boolean);
   const total = valued.reduce((s, v) => s + v.value, 0);
-  const openedDays = Object.keys(byDay).length;
   const daysWithValue = new Set(products.filter(adventValue).map(p => p.advent.day)).size;
   const avg = daysWithValue ? total / daysWithValue : 0;
-  const projected = avg * cal.days;
-  const pending = products.length - valued.length;
-  const diff = total - cal.price;
-  const pct = cal.price ? Math.min(100, Math.round(total / cal.price * 100)) : 0;
-  const now = new Date();
-  const today = now.getMonth() === 11 ? now.getDate() : 0;
+  return {
+    byDay, valued, total, avg,
+    openedDays: Object.keys(byDay).length,
+    projected: avg * cal.days,
+    pending: products.length - valued.length,
+    diff: total - cal.price,
+    pct: cal.price ? Math.min(100, Math.round(total / cal.price * 100)) : 0,
+  };
+}
+
+async function viewAdventHub() {
+  setHeader('Adviento', { subtitle: 'Lo que vas abriendo y cuánto vale' });
+  const cals = await getCals();
+  if (!cals.length) return adventSetup();
+  const all = await db.all('products');
+  const today = todayInDecember();
+  const rows = cals.map(cal => ({ cal, st: calStats(cal, all.filter(p => p.advent?.cal === cal.id)) }));
+  const paid = rows.reduce((s, r) => s + (r.cal.price || 0), 0);
+  const value = rows.reduce((s, r) => s + r.st.total, 0);
+  const pct = paid ? Math.min(100, Math.round(value / paid * 100)) : 0;
+
+  view.innerHTML = `
+    <div class="hero gift-hero">
+      <p class="hero-kicker">${icon('gift', 16)} ${cals.length} calendario${cals.length > 1 ? 's' : ''}</p>
+      <div class="hero-stats">
+        <div><strong>${ars(paid)}</strong><span>pagaste</span></div>
+        <div><strong>${ars(value)}</strong><span>valor descubierto</span></div>
+        <div><strong>${pct}%</strong><span>recuperado</span></div>
+      </div>
+      <div class="hero-bar"><div style="width:${pct}%"></div></div>
+    </div>
+    ${rows.map(({ cal, st }) => {
+      const inRange = today && today <= cal.days;
+      const opened = inRange && st.byDay[today];
+      return `
+      <div class="card cal-card">
+        <a class="item flat" href="${calLink(cal)}">
+          <div class="thumb noimg c-rose">${icon('gift', 22)}</div>
+          <div class="item-body">
+            <div class="item-name">${esc(cal.name)}</div>
+            <div class="item-sub">${st.openedDays}/${cal.days} días · ${ars(st.total)} de ${ars(cal.price)}</div>
+            <div class="mini-bar"><div style="width:${st.pct}%"></div></div>
+          </div>
+          <span class="chev">${icon('chevron', 18)}</span>
+        </a>
+        ${inRange ? `<a class="btn ${opened ? 'ghost' : 'secondary'} block" href="${calLink(cal, today)}">${icon(opened ? 'gift' : 'camera', 18)} ${opened ? `Ver el día ${today}` : `Abrir el día ${today}`}</a>` : ''}
+      </div>`;
+    }).join('')}
+    <a class="btn ghost block" href="#/adviento/nuevo">${icon('gift', 18)} Agregar otro calendario</a>
+    <div class="secret">🤫 La app no busca ni muestra qué traen los calendarios: solo analiza lo que ya abriste.</div>`;
+}
+
+async function viewAdvent(calId) {
+  const cal = await getCal(calId);
+  if (!cal) { location.replace('#/adviento'); return; }
+  setHeader(cal.name, { back: true, subtitle: 'Calendario de adviento' });
+  const products = await adventProducts(cal);
+  const { byDay, valued, total, avg, openedDays, projected, pending, diff, pct } = calStats(cal, products);
+  const today = todayInDecember();
 
   view.innerHTML = `
     <div class="hero gift-hero">
@@ -796,14 +960,14 @@ async function viewAdvent() {
         const ps = byDay[d];
         if (ps) {
           const v = ps.map(adventValue).filter(Boolean).reduce((s, x) => s + x.value, 0);
-          const ph = ps.find(p => p.photo);
-          return `<a class="day open" href="#/adviento/dia/${d}">
-            ${ph ? `<img src="${blobURL(ph.photo)}" alt="">` : ''}
+          const ph = ps.find(hasPhoto);
+          return `<a class="day open" href="${calLink(cal, d)}">
+            ${ph ? photoImg(ph) : ''}
             <span class="dn">${d}</span>
             <span class="dv">${v ? ars(v) : '…'}</span>
           </a>`;
         }
-        return `<a class="day ${d === today ? 'today' : ''}" href="#/adviento/dia/${d}"><span class="dn">${d}</span>${d === today ? '<span class="dt">hoy</span>' : ''}</a>`;
+        return `<a class="day ${d === today ? 'today' : ''}" href="${calLink(cal, d)}"><span class="dn">${d}</span>${d === today ? '<span class="dt">hoy</span>' : ''}</a>`;
       }).join('')}
     </div>
 
@@ -817,36 +981,44 @@ async function viewAdvent() {
       <div class="row" style="margin-top:12px">
         <button class="btn" id="calSave">Guardar</button>
         <span class="spacer"></span>
-        <button class="link-btn" id="calNew">Empezar otro calendario</button>
+        <button class="link-btn danger-text" id="calDel">Quitar calendario</button>
       </div>
     </details>
   `;
   $('#calSave').onclick = async () => {
-    cal.name = $('#calName').value.trim() || cal.name;
-    cal.price = parseARS($('#calPrice').value);
-    cal.days = Number($('#calDays').value);
-    await db.setKV('adventCal', cal);
+    const cals = await getCals();
+    const c = cals.find(x => x.id === cal.id);
+    c.name = $('#calName').value.trim() || c.name;
+    c.price = parseARS($('#calPrice').value);
+    c.days = Number($('#calDays').value);
+    await saveCals(cals);
     toast('Guardado');
-    viewAdvent();
+    viewAdvent(cal.id);
   };
-  $('#calNew').onclick = async () => {
-    if (!confirm('¿Empezar un calendario nuevo? Los productos del actual quedan en el neceser.')) return;
-    await db.setKV('adventCal', null);
-    viewAdvent();
+  $('#calDel').onclick = async () => {
+    if (!confirm(`¿Quitar "${cal.name}"? Los productos quedan en el neceser, pero se pierden los precios y las cuentas de este calendario.`)) return;
+    await saveCals((await getCals()).filter(x => x.id !== cal.id));
+    for (const p of products) { delete p.advent; await db.put('products', p); }
+    toast('Calendario quitado');
+    location.replace('#/adviento');
   };
 }
 
-function adventSetup() {
+async function adventSetup() {
+  const cals = await getCals();
+  if (cals.length) setHeader('Nuevo calendario', { back: true });
   view.innerHTML = `
+    ${cals.length ? '' : `
     <div class="empty">
       <div class="empty-ico">${icon('gift', 40)}</div>
       <h3>Calendario de adviento</h3>
       <p>Cada día que abras una ventanita, sacale una foto: la app reconoce el producto, lo suma a tu neceser y busca cuánto sale en Argentina para calcular si el calendario valió la pena.</p>
+      <p class="small">Podés llevar varios calendarios a la vez, cada uno con sus cuentas.</p>
       <p class="small">🤫 Nunca busca qué trae el calendario: la sorpresa queda intacta.</p>
-    </div>
+    </div>`}
     <div class="card">
       <label for="calName">Nombre</label>
-      <input type="text" id="calName" placeholder="Ej: Calendario 2026" value="Calendario ${new Date().getFullYear()}">
+      <input type="text" id="calName" placeholder="Ej: Calendario de mi marca favorita" value="${cals.length ? '' : `Calendario ${new Date().getFullYear()}`}">
       <div class="two">
         <div><label for="calPrice">Precio pagado ($)</label><input type="text" inputmode="numeric" id="calPrice" placeholder="Ej: 85000"></div>
         <div><label for="calDays">Días</label><select id="calDays"><option>12</option><option selected>24</option><option>25</option></select></div>
@@ -854,13 +1026,15 @@ function adventSetup() {
       <button class="btn block" id="calCreate" style="margin-top:14px">Empezar</button>
     </div>`;
   $('#calCreate').onclick = async () => {
-    await db.setKV('adventCal', {
+    const list = await getCals();
+    const cal = {
       id: db.uid(), createdAt: Date.now(),
-      name: $('#calName').value.trim() || 'Calendario de adviento',
+      name: $('#calName').value.trim() || `Calendario ${list.length + 1}`,
       price: parseARS($('#calPrice').value),
       days: Number($('#calDays').value),
-    });
-    viewAdvent();
+    };
+    await saveCals([...list, cal]);
+    location.replace('#/adviento');
   };
 }
 
@@ -895,13 +1069,15 @@ function adventItemHTML(p) {
     </div>`;
 }
 
-async function viewAdventDay(day) {
-  const cal = await db.getKV('adventCal');
-  if (!cal) { location.hash = '#/adviento'; return; }
+async function viewAdventDay(calId, day) {
+  const cal = await getCal(calId);
+  if (!cal) { location.replace('#/adviento'); return; }
   setHeader(`Día ${day}`, { back: true, subtitle: cal.name });
+  const here = calLink(cal, day);
   const products = (await adventProducts(cal)).filter(p => p.advent.day === day);
 
   const render = () => {
+    if (location.hash !== here) return; // se fue a otra pantalla mientras buscaba
     const total = products.map(adventValue).filter(Boolean).reduce((s, v) => s + v.value, 0);
     view.innerHTML = `
       ${products.length ? `
@@ -922,7 +1098,7 @@ async function viewAdventDay(day) {
     view.querySelectorAll('[data-savemanual]').forEach(b => b.onclick = async () => {
       const p = products.find(x => x.id === b.dataset.savemanual);
       p.advent.manual = parseARS(view.querySelector(`[data-manual="${p.id}"]`).value) || null;
-      await db.put('products', p);
+      await saveAdventData(p);
       toast(p.advent.manual ? 'Precio guardado' : 'Se usa el precio buscado');
       render();
     });
@@ -940,16 +1116,25 @@ async function viewAdventDay(day) {
       p.advent.priceError = e.message;
     }
     delete p.advent.searching;
-    await db.put('products', p);
+    await saveAdventData(p);
     render();
   };
 
   render();
   // Buscar automáticamente el precio de lo recién cargado (uno por vez).
   for (const p of products.filter(x => !x.advent.price && !x.advent.priceError && !x.advent.manual)) {
-    if (location.hash !== `#/adviento/dia/${day}`) break;
+    if (location.hash !== here) break;
     await lookup(p);
   }
+}
+
+// Guarda solo los datos del calendario sobre la versión más nueva del producto
+// (así no pisa una foto oficial o un análisis guardado mientras tanto).
+async function saveAdventData(p) {
+  const fresh = await db.get('products', p.id);
+  if (!fresh) return;
+  const { searching, ...advent } = p.advent;
+  await db.put('products', { ...fresh, advent });
 }
 
 async function addAdventPhoto(cal, day, capture) {
@@ -1098,7 +1283,15 @@ async function route() {
       case 'rutina': return await viewRoutine(parts[1]);
       case 'consultas': return await viewConsults(params);
       case 'novedades': return await viewNews();
-      case 'adviento': return parts[1] === 'dia' ? await viewAdventDay(Number(parts[2])) : await viewAdvent();
+      case 'adviento': {
+        if (!parts[1]) return await viewAdventHub();
+        if (parts[1] === 'nuevo') return await adventSetup();
+        if (parts[1] === 'dia') { // enlaces viejos, de cuando había un solo calendario
+          const first = (await getCals())[0];
+          return location.replace(first ? calLink(first, Number(parts[2])) : '#/adviento');
+        }
+        return parts[2] === 'dia' ? await viewAdventDay(parts[1], Number(parts[3])) : await viewAdvent(parts[1]);
+      }
       case 'ajustes': return await viewSettings();
       default: return await viewInventory();
     }

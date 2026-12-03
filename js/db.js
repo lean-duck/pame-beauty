@@ -91,7 +91,7 @@ export async function exportBackup({ includeApiKey = false } = {}) {
   const data = { app: 'pame-beauty', version: 1, exportedAt: new Date().toISOString(), stores: {} };
   for (const s of STORES.filter(s => s !== 'kv')) data.stores[s] = await encode(await all(s));
   const kv = {};
-  for (const key of ['profile', 'lastBackupAt', 'adventCal', 'review']) kv[key] = await getKV(key);
+  for (const key of ['profile', 'lastBackupAt', 'adventCal', 'adventCals', 'review']) kv[key] = await getKV(key);
   if (includeApiKey) kv.apiKey = await getKV('apiKey');
   data.stores.kv = kv;
   return new Blob([JSON.stringify(data)], { type: 'application/json' });

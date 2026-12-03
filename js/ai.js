@@ -356,3 +356,37 @@ Respondé con: fuente, URL, si es el producto exacto o uno similar, y la lista I
 export async function testKey() {
   return ask({ effort: 'low', maxTokens: 200, content: 'Respondé solo: "¡Lista!"' });
 }
+
+// ---------- Foto oficial del producto ----------
+// Paso 1: búsqueda + lectura de la página para obtener la URL de la imagen (og:image o la del producto).
+// Paso 2: extracción a JSON. La app después verifica que la imagen cargue.
+const IMAGE_SCHEMA = obj({
+  encontrado: { type: 'boolean' },
+  imagenes: strArr,
+  pagina: str,
+  fuente: str,
+  coincidencia: { type: 'string', enum: ['exacta', 'similar', 'no_encontrada'] },
+});
+
+export async function productImage(product) {
+  const desc = `Producto: ${product.name}\nMarca: ${product.brand || 'desconocida'}\nTono / variante: ${product.shade || '-'}`;
+  const research = await ask({
+    effort: 'low',
+    tools: [
+      { type: 'web_search_20260209', name: 'web_search', max_uses: 3 },
+      { type: 'web_fetch_20260209', name: 'web_fetch', max_uses: 3, max_content_tokens: 20000 },
+    ],
+    system: `Tu única tarea: conseguir la URL DIRECTA de la foto oficial (packshot sobre fondo claro) de UN producto puntual.
+- Buscá la página del producto en la web oficial de la marca o en una tienda grande (Sephora, Lookfantastic, Farmacity, Ulta, Boots, Notino) y leela con web_fetch.
+- La URL tiene que ser de la imagen en sí (.jpg, .jpeg, .png, .webp o una URL de CDN de imágenes), copiada textual de la página: og:image, la imagen principal del producto o la de la galería. Nunca la inventes ni la armes vos.
+- Buscá solo este producto (regla de sorpresa: nada de calendarios de adviento).
+Respondé con: página leída, fuente, si es el producto exacto o uno similar, y hasta 3 URLs de imagen en orden de preferencia.`,
+    content: desc,
+  });
+  return ask({
+    effort: 'low',
+    schema: IMAGE_SCHEMA,
+    system: 'Extraé los datos. "imagenes": solo URLs de imagen que aparezcan textuales en la investigación, empezando por https://; vacía si no hay ninguna.',
+    content: `${desc}\n\nInvestigación:\n${research}`,
+  });
+}
