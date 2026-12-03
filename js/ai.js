@@ -83,8 +83,14 @@ function friendlyError(err) {
 // ---------- Contexto compartido ----------
 export function inventoryText(products) {
   if (!products.length) return 'Inventario: vacío.';
-  return 'Inventario actual (id | producto | marca | categoría | tipo | estado):\n' +
-    products.map(p => `${p.id} | ${p.name} | ${p.brand || '-'} | ${p.category} | ${typeInfo(typeOf(p))?.label || p.subcategory || '-'} | ${p.status || 'en uso'}`).join('\n');
+  const ing = p => {
+    const g = p.ingredients;
+    if (!g?.encontrado) return '-';
+    const keys = (g.destacados || []).filter(d => ['estrella', 'precaución', 'evitar'].includes(d.valoracion)).map(d => d.nombre).slice(0, 5);
+    return [`embarazo: ${g.embarazo}`, ...(g.alertas || []), keys.length ? `clave: ${keys.join(', ')}` : ''].filter(Boolean).join('; ');
+  };
+  return 'Inventario actual (id | producto | marca | categoría | tipo | estado | ingredientes):\n' +
+    products.map(p => `${p.id} | ${p.name} | ${p.brand || '-'} | ${p.category} | ${typeInfo(typeOf(p))?.label || p.subcategory || '-'} | ${p.status || 'en uso'} | ${ing(p)}`).join('\n');
 }
 
 const TYPE_GUIDE = CATEGORY_ORDER.map(c =>
@@ -284,6 +290,66 @@ Respondé breve: tienda, URL, precio en ARS, contenido del tamaño de referencia
 - "metodo": "mismo_tamaño" si el precio corresponde al mismo tamaño que tiene Pame; "proporcional" si es de otro tamaño y ambos contenidos se conocen en la misma unidad; "estimado" en cualquier otro caso.
 - "nota": una línea explicando de dónde sale el valor (ej. "Tamaño estándar 50 ml a $45.000 en Sephora; proporción a 15 ml").`,
     content: `${desc}\n\nInvestigación:\n${research}`,
+  });
+}
+
+// ---------- Ingredientes (INCI) ----------
+// Paso 1: búsqueda web de la lista INCI. Paso 2: análisis estructurado con el perfil.
+export const ALERT_TYPES = ['fragancia', 'alcohol secante', 'aceites esenciales', 'comedogénico', 'alérgenos', 'fotosensibilizante',
+  'irritante potencial', 'retinoides', 'ácidos exfoliantes', 'sulfatos', 'siliconas', 'parabenos', 'filtros químicos', 'hidroquinona'];
+
+const INGREDIENTS_SCHEMA = obj({
+  encontrado: { type: 'boolean' },
+  coincidencia: { type: 'string', enum: ['exacta', 'similar', 'no_encontrada'] },
+  fuente: str,
+  url: str,
+  inci: strArr,
+  puntaje: { type: 'string', enum: ['muy bueno', 'bueno', 'regular', 'con reparos'] },
+  resumen: str,
+  embarazo: { type: 'string', enum: ['apto', 'precaución', 'evitar', 'sin datos'] },
+  embarazo_motivo: str,
+  alertas: { type: 'array', items: { type: 'string', enum: ALERT_TYPES } },
+  destacados: {
+    type: 'array',
+    items: obj({
+      nombre: str,
+      funcion: str,
+      valoracion: { type: 'string', enum: ['estrella', 'bueno', 'neutro', 'precaución', 'evitar'] },
+      comentario: str,
+    }),
+  },
+  para_vos: str,
+  consejos: strArr,
+});
+
+export async function ingredientAnalysis(product, { profile }) {
+  const desc = `Producto: ${product.name}\nMarca: ${product.brand || 'desconocida'}\n` +
+    `Tono / variante: ${product.shade || '-'}\nTipo: ${product.subcategory || product.category}`;
+
+  const research = await ask({
+    effort: 'medium',
+    tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 5 }],
+    system: `Tu única tarea: encontrar la lista COMPLETA de ingredientes (INCI) de UN producto puntual.
+- Fuentes recomendadas: INCIDecoder, CosDNA, Skinsort, la web oficial de la marca y tiendas que publiquen la lista (Sephora, Lookfantastic, Farmacity).
+- Buscá solo este producto (regla de sorpresa: nada de calendarios de adviento).
+- Si hay varias versiones (fórmulas viejas, por país), usá la más reciente y aclaralo.
+- Si no encontrás el producto exacto, usá el más parecido de la misma marca y línea, aclarándolo.
+Respondé con: fuente, URL, si es el producto exacto o uno similar, y la lista INCI completa tal como figura.`,
+    content: desc,
+  });
+
+  return ask({
+    effort: 'medium',
+    schema: INGREDIENTS_SCHEMA,
+    system: `Analizá los ingredientes del producto a partir de la lista INCI encontrada, como lo haría un cosmetólogo.
+- "inci": la lista completa en orden (vacía si no se encontró).
+- "destacados": los ingredientes que importan (activos, los que aportan beneficio y los que generan reparos), máximo 12, en orden de relevancia. "comentario": una línea concreta.
+- "embarazo": "evitar" si contiene retinoides, hidroquinona, ácido salicílico en concentración alta (peeling) u otros no recomendados; "precaución" si hay dudas razonables (aceites esenciales concentrados, algunos filtros químicos); "apto" si no hay nada relevante; "sin datos" si no hay lista. Explicá en "embarazo_motivo".
+- "alertas": solo las que realmente aplican.
+- "para_vos": cruzá con el perfil de Pame (tipo de piel, sensibilidad, embarazo/lactancia, alergias, pelo) en 1 o 2 oraciones.
+- "consejos": cómo usarlo mejor o qué cuidar (ej. "usalo de noche y protector solar al día siguiente"). Máximo 4.
+- Si la coincidencia es "similar", tenelo en cuenta y no seas tajante.`,
+    content: `${profileText(profile)}\n\n${desc}\n\nInvestigación:\n${research}`,
   });
 }
 

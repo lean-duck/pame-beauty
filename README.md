@@ -10,6 +10,7 @@ PWA personal de maquillaje, piel y pelo. Los datos se guardan solo en el celular
 - **Consultas:** feedback a partir de una foto del resultado o de una pregunta, con historial.
 - **Novedades:** búsqueda web de lanzamientos recientes de sus marcas y cómo encajarían con lo que ya tiene.
 - **Calendario de adviento:** cada ventanita se fotografía, el producto se suma al neceser y se busca su precio en Argentina (con proporción por tamaño si el mini no se vende) para calcular cuánto valió el calendario. Nunca busca el contenido del calendario, para no arruinar la sorpresa.
+- **Ingredientes:** por producto (o todos juntos) busca la lista INCI en la web (INCIDecoder, CosDNA, Skinsort, sitio oficial) y la analiza: puntaje, ingredientes clave con su valoración, alertas (retinoides, ácidos, fragancia, alérgenos, etc.), si es apto en embarazo o lactancia y consejos según su perfil. Los productos con reparos se marcan en el neceser y se pueden filtrar. Es orientativo, no reemplaza la consulta médica.
 - **Copia de seguridad:** se descarga un `.json` con todo, incluidas las fotos, y se puede restaurar.
 
 ## Estructura

@@ -14,6 +14,12 @@ export const PROFILE_SECTIONS = [
           </ul>
           <p>Son tendencias generales: el tipo de piel que marques abajo pesa más que esto.</p>`,
       },
+      {
+        id: 'pregnancy', label: 'Embarazo o lactancia', type: 'single',
+        options: ['No', 'Buscando embarazo', 'Embarazada', 'Lactancia'],
+        help: `<p>Algunos ingredientes no se recomiendan en estas etapas, por ejemplo los <strong>retinoides</strong> (retinol, retinal, tretinoína, adapaleno), la <strong>hidroquinona</strong> y dosis altas de <strong>ácido salicílico</strong>. Si marcás algo distinto de "No", el análisis de ingredientes te avisa qué productos conviene dejar en pausa.</p>
+          <p>Ante cualquier duda, consultá con tu médico o dermatólogo.</p>`,
+      },
     ],
   },
   {

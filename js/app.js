@@ -57,6 +57,62 @@ function statusOnly(p) {
   if (p.status === 'nuevo') return '<span class="badge ok">Nuevo</span>';
   return '';
 }
+// ---------- Ingredientes ----------
+let currentProfile = {};
+const isPregnancyStage = prof => prof?.pregnancy && prof.pregnancy !== 'No';
+const RATING = {
+  estrella: ['★', 'r-star', 'Estrella'], bueno: ['●', 'r-good', 'Bueno'], neutro: ['●', 'r-neutral', 'Neutro'],
+  'precaución': ['●', 'r-warn', 'Precaución'], evitar: ['●', 'r-bad', 'Evitar'],
+};
+const SCORE_CLASS = { 'muy bueno': 'ok', bueno: 'ok', regular: 'warn', 'con reparos': 'danger' };
+const PREG_CLASS = { apto: 'ok', 'precaución': 'warn', evitar: 'danger', 'sin datos': 'muted-badge' };
+
+// Producto con algo para revisar según el perfil.
+function ingredientWarning(p, prof = currentProfile) {
+  const g = p.ingredients;
+  if (!g?.encontrado) return null;
+  if (isPregnancyStage(prof) && g.embarazo === 'evitar') return `Evitar: ${prof.pregnancy.toLowerCase()}`;
+  if (isPregnancyStage(prof) && g.embarazo === 'precaución') return `Precaución: ${prof.pregnancy.toLowerCase()}`;
+  if (g.puntaje === 'con reparos' || g.destacados?.some(d => d.valoracion === 'evitar')) return 'Ingredientes con reparos';
+  return null;
+}
+function ingredientBadge(p) {
+  const w = ingredientWarning(p);
+  return w ? `<span class="badge danger">${icon('alert', 12)} ${esc(w)}</span>` : '';
+}
+
+function ingredientsHTML(p, prof) {
+  const g = p.ingredients;
+  if (!g) return '<p class="muted">Busca la lista INCI del producto y analiza cada componente: para qué sirve, si conviene en embarazo, si irrita o tapa poros, y qué tener en cuenta según tu perfil.</p>';
+  if (!g.encontrado) return `<p class="muted">No encontré la lista de ingredientes de este producto.${g.resumen ? ' ' + esc(g.resumen) : ''}</p>`;
+  const pregStrong = isPregnancyStage(prof) && g.embarazo !== 'apto';
+  return `
+    <div class="tags">
+      <span class="badge ${SCORE_CLASS[g.puntaje] || ''}">Fórmula: ${esc(g.puntaje)}</span>
+      <span class="badge ${PREG_CLASS[g.embarazo] || ''}">Embarazo: ${esc(g.embarazo)}</span>
+      ${g.coincidencia === 'similar' ? '<span class="badge warn">Lista de un producto similar</span>' : ''}
+    </div>
+    <p>${esc(g.resumen)}</p>
+    ${pregStrong || g.embarazo === 'evitar' ? `<div class="note ${g.embarazo === 'evitar' ? 'danger' : 'warn'}">${icon('alert', 18)}<span><strong>Embarazo y lactancia:</strong> ${esc(g.embarazo_motivo)}</span></div>` : ''}
+    ${g.alertas?.length ? `<h3>Para tener en cuenta</h3><div class="tags">${g.alertas.map(a => `<span class="tag">${esc(a)}</span>`).join('')}</div>` : ''}
+    ${g.para_vos ? `<h3>Para vos</h3><p>${esc(g.para_vos)}</p>` : ''}
+    ${g.destacados?.length ? `<h3>Ingredientes clave</h3>
+      <ul class="ing-list">${g.destacados.map(d => {
+        const [sym, cls, label] = RATING[d.valoracion] || RATING.neutro;
+        return `<li><span class="rdot ${cls}" title="${label}">${sym}</span><div><strong>${esc(d.nombre)}</strong> <span class="muted small">${esc(d.funcion)}</span><div class="small">${esc(d.comentario)}</div></div></li>`;
+      }).join('')}</ul>` : ''}
+    ${g.consejos?.length ? `<h3>Consejos</h3><ul>${g.consejos.map(c => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
+    ${g.inci?.length ? `<details class="inci"><summary>Lista completa (${g.inci.length} ingredientes)</summary><p class="small">${g.inci.map(esc).join(', ')}</p></details>` : ''}
+    <p class="muted small">${g.url ? `Fuente: <a href="${esc(g.url)}" target="_blank" rel="noopener">${esc(g.fuente || 'ver')}</a> · ` : ''}Analizado el ${fmtDate(g.at)}. Es orientativo: no reemplaza la consulta con un profesional.</p>`;
+}
+
+async function analyzeIngredients(p) {
+  const res = await (await loadAI()).ingredientAnalysis(p, { profile: currentProfile });
+  p.ingredients = { ...res, at: Date.now() };
+  await db.put('products', p);
+  return p;
+}
+
 const catColor = c => TAXONOMY[c]?.color || 'slate';
 const thumb = (p, cls = 'thumb') => p.photo
   ? `<img class="${cls}" src="${blobURL(p.photo)}" alt="" loading="lazy">`
@@ -92,6 +148,7 @@ function filterProducts(products) {
     else if (p.status === 'terminado') return false;
     if (ui.state === 'por terminarse' && p.status !== 'por terminarse') return false;
     if (ui.state === 'vence' && !isExpiring(p)) return false;
+    if (ui.state === 'alertas' && !ingredientWarning(p)) return false;
     if (q && !`${p.name} ${p.brand} ${p.subcategory} ${p.shade}`.toLowerCase().includes(q)) return false;
     return true;
   });
@@ -120,7 +177,7 @@ function groupedHTML(list) {
                   <div class="item-body">
                     <div class="item-name">${esc(p.name)}</div>
                     <div class="item-sub">${esc(p.brand || 'Sin marca')}${p.shade ? ' · ' + esc(p.shade) : ''}</div>
-                    <div class="badges">${statusBadge(p)}${expiryBadge(p)}</div>
+                    <div class="badges">${statusBadge(p)}${expiryBadge(p)}${ingredientBadge(p)}</div>
                   </div>
                   <span class="chev">${icon('chevron', 18)}</span>
                 </a>`).join('')}
@@ -132,6 +189,7 @@ function groupedHTML(list) {
 
 async function viewInventory() {
   setHeader('Mi neceser', { subtitle: 'Inventario ordenado por tipo y paso de aplicación' });
+  currentProfile = normalizeProfile(await db.getKV('profile', {}));
   const products = await db.all('products');
   const active = products.filter(p => p.status !== 'terminado');
   const lastBackup = await db.getKV('lastBackupAt');
@@ -165,6 +223,19 @@ async function viewInventory() {
       <p>Sacale una foto a un producto (o a varios juntos, con las etiquetas a la vista) y la app los reconoce y les arma la ficha.</p>
     </div>`}
 
+    ${active.length ? (() => {
+      const done = active.filter(p => p.ingredients).length;
+      const warn = active.filter(p => ingredientWarning(p)).length;
+      return `
+      <div class="card">
+        <div class="card-head">${icon('search', 20)}<h2>Ingredientes</h2></div>
+        <p class="muted">Analizados: <strong>${done} de ${active.length}</strong>${warn ? ` · <a href="#" id="seeAlerts">${warn} con alertas</a>` : ''}</p>
+        ${isPregnancyStage(currentProfile) ? `<p class="small">Marcaste <strong>${esc(currentProfile.pregnancy.toLowerCase())}</strong>: los productos que conviene pausar se marcan en rojo.</p>` : ''}
+        <div id="bulkStatus"></div>
+        ${done < active.length ? `<button class="btn secondary block" id="bulkIng">Analizar los que faltan (${active.length - done})</button>` : ''}
+      </div>`;
+    })() : ''}
+
     ${active.length >= 2 ? `
       <div class="card accent-card">
         <div class="card-head">${icon('wand', 20)}<h2>Diagnóstico del neceser</h2></div>
@@ -181,6 +252,30 @@ async function viewInventory() {
     search.oninput = () => { ui.search = search.value; renderInventory(products); };
     renderInventory(products);
   }
+  const seeAlerts = $('#seeAlerts');
+  if (seeAlerts) seeAlerts.onclick = e => {
+    e.preventDefault();
+    ui = { ...ui, category: 'todos', brand: '', type: '', state: 'alertas', search: '' };
+    $('#search').value = '';
+    renderInventory(products);
+    $('#catChips').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  const bulk = $('#bulkIng');
+  if (bulk) bulk.onclick = async () => {
+    if (!await guardKey()) return;
+    const todo = active.filter(p => !p.ingredients);
+    if (!confirm(`Se van a analizar ${todo.length} productos, uno por uno (cada uno hace una búsqueda web). Puede tardar varios minutos. ¿Seguir?`)) return;
+    bulk.disabled = true;
+    const status = $('#bulkStatus');
+    let ok = 0, fail = 0;
+    for (const [n, p] of todo.entries()) {
+      if (!location.hash.startsWith('#/inventario') && location.hash !== '') break;
+      status.innerHTML = loading(`Analizando ${n + 1} de ${todo.length}: ${p.name}…`);
+      try { await analyzeIngredients(p); ok++; } catch (e) { fail++; console.warn(p.name, e); }
+    }
+    toast(`Listo: ${ok} analizados${fail ? `, ${fail} con error` : ''}`);
+    if (location.hash.startsWith('#/inventario') || location.hash === '') viewInventory();
+  };
   const reviewBtn = $('#reviewBtn');
   if (reviewBtn) reviewBtn.onclick = async () => {
     if (!await guardKey()) return;
@@ -229,6 +324,7 @@ function renderInventory(products) {
         <option value="">En uso</option>
         <option value="por terminarse" ${ui.state === 'por terminarse' ? 'selected' : ''}>Por terminarse</option>
         <option value="vence" ${ui.state === 'vence' ? 'selected' : ''}>Vencen pronto</option>
+        <option value="alertas" ${ui.state === 'alertas' ? 'selected' : ''}>Alertas de ingredientes</option>
         <option value="terminado" ${ui.state === 'terminado' ? 'selected' : ''}>Terminados</option>
       </select></label>
     ${anyFilter ? `<button class="link-btn" id="fClear">${icon('close', 16)} Limpiar</button>` : ''}
@@ -320,6 +416,7 @@ async function viewProduct(id) {
   const p = await db.get('products', id);
   if (!p) { location.hash = '#/inventario'; return; }
   const cat = categoryOf(p), t = typeOf(p);
+  currentProfile = normalizeProfile(await db.getKV('profile', {}));
   setHeader(p.name, { back: true, subtitle: p.brand || '' });
   const i = p.info || {};
   const e = expiry(p);
@@ -355,6 +452,12 @@ async function viewProduct(id) {
       ${i.precauciones ? `<div class="note warn">${icon('alert', 18)}<span>${esc(i.precauciones)}</span></div>` : ''}
     </div>` : ''}
 
+    <div class="card">
+      <div class="card-head">${icon('search', 20)}<h2>Ingredientes</h2></div>
+      <div id="ing">${ingredientsHTML(p, currentProfile)}</div>
+      <button class="btn secondary block" id="ingBtn">${p.ingredients ? 'Volver a analizar' : 'Buscar y analizar ingredientes'}</button>
+    </div>
+
     <div class="card accent-card">
       <div class="card-head">${icon('heart', 20)}<h2>Cómo se combina con lo que tenés</h2></div>
       <div id="combos">${p.combos ? md(p.combos.text) + `<p class="muted small">Analizado el ${fmtDate(p.combos.at)}</p>` : '<p class="muted">Con qué combina, con qué no y en qué orden aplicarlo.</p>'}</div>
@@ -386,6 +489,14 @@ async function viewProduct(id) {
       </div>
     </div>
   `;
+  $('#ingBtn').onclick = async () => {
+    if (!await guardKey()) return;
+    const btn = $('#ingBtn'); btn.disabled = true;
+    const box = $('#ing');
+    const done = await runAI(box, 'Buscando la lista de ingredientes y analizándola… (puede tardar hasta un minuto)', () => analyzeIngredients(p));
+    if (done) { box.innerHTML = ingredientsHTML(p, currentProfile); btn.textContent = 'Volver a analizar'; }
+    btn.disabled = false;
+  };
   $('#comboBtn').onclick = async () => {
     if (!await guardKey()) return;
     const btn = $('#comboBtn'); btn.disabled = true;
