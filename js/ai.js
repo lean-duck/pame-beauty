@@ -69,9 +69,15 @@ async function ask({ system = '', content, schema, tools, effort = 'medium', max
 function friendlyError(err) {
   if (err instanceof Anthropic.AuthenticationError) return 'La API key no es válida. Revisala en Ajustes.';
   if (err instanceof Anthropic.PermissionDeniedError) return 'La API key no tiene permiso para este modelo.';
+  const msg = err?.message || '';
+  // Tope de gasto configurado en la consola de Anthropic (puede venir como 400 o 429).
+  if (/usage limit/i.test(msg)) {
+    const until = msg.match(/(\d{4}-\d{2}-\d{2})/)?.[1];
+    const fecha = until ? new Date(until + 'T12:00:00').toLocaleDateString('es-AR', { day: 'numeric', month: 'long' }) : '';
+    return `Se llegó al tope de gasto mensual de la API${fecha ? ` (se renueva el ${fecha})` : ''}. Para seguir antes, hay que subir el límite en console.anthropic.com → Settings → Limits.`;
+  }
   if (err instanceof Anthropic.RateLimitError) return 'Demasiadas consultas seguidas. Esperá un minuto y probá de nuevo.';
   if (err instanceof Anthropic.BadRequestError) {
-    const msg = err.message || '';
     if (/credit|billing/i.test(msg)) return 'La cuenta de la API no tiene saldo. Cargá crédito en console.anthropic.com.';
     return 'La consulta no se pudo procesar: ' + msg;
   }
