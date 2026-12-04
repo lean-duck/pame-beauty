@@ -1,5 +1,5 @@
 // Service worker: deja la app disponible sin conexión (las funciones de IA igual necesitan internet).
-const CACHE = 'pame-beauty-v9';
+const CACHE = 'pame-beauty-v10';
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/app.js', 'js/db.js', 'js/ai.js', 'js/ui.js', 'js/routine-types.js',

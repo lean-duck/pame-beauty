@@ -7,7 +7,13 @@ import { profileText } from './profile.js';
 import { ALL_TYPE_IDS, TAXONOMY, CATEGORY_ORDER, typeOf, typeInfo } from './taxonomy.js';
 export { ROUTINE_TYPES, profileText };
 
-const MODEL = 'claude-opus-5-5';
+// Para gastar menos, cada tarea usa el modelo justo:
+// - MAIN: consejos y criterio (rutinas, consultas, combinaciones, fotos, análisis de ingredientes).
+// - SEARCH: búsquedas web (precios, listas de ingredientes, fotos oficiales, novedades). Mitad de precio.
+// - CHEAP: pasar a JSON lo que ya se investigó y probar la key. Muchísimo más barato.
+const MAIN = 'claude-opus-5-5';
+const SEARCH = 'claude-sonnet-5-5';
+const CHEAP = 'claude-haiku-5-5';
 
 const BASE_SYSTEM = `Sos la asesora personal de belleza de Pame: maquillaje, cuidado de la piel y cuidado del pelo.
 Hablás en español rioplatense, cálida y directa, sin vueltas ni relleno.
@@ -25,17 +31,17 @@ async function client() {
 }
 
 // Llamada genérica. Si hay schema devuelve el objeto JSON; si no, el texto.
-async function ask({ system = '', content, schema, tools, effort = 'medium', maxTokens = 16000 }) {
+async function ask({ system = '', content, schema, tools, effort = 'medium', maxTokens = 16000, model = MAIN }) {
   const c = await client();
   const messages = [{ role: 'user', content }];
   const params = {
-    model: MODEL,
+    model,
     max_tokens: maxTokens,
     system: BASE_SYSTEM + (system ? '\n\n' + system : ''),
     messages,
     output_config: { effort, ...(schema ? { format: { type: 'json_schema', schema } } : {}) },
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
+    // Haiku no tiene modelo de respaldo del lado del servidor.
+    ...(model === CHEAP ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' }),
     ...(tools ? { tools } : {}),
   };
 
@@ -234,8 +240,9 @@ export async function news({ profile, products, focus }) {
   const brands = [...new Set(products.map(p => p.brand).filter(Boolean))].slice(0, 15);
   const today = new Date().toLocaleDateString('es-AR', { year: 'numeric', month: 'long', day: 'numeric' });
   return ask({
+    model: SEARCH,
     effort: 'medium',
-    tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 6, user_location: { type: 'approximate', country: 'AR' } }],
+    tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 4, user_location: { type: 'approximate', country: 'AR' } }],
     system: `Hoy es ${today}. Buscá en la web lanzamientos y novedades RECIENTES (últimos 2-3 meses) de belleza.
 Priorizá las marcas que usa Pame y productos disponibles en Argentina.
 Respondé en Markdown con una sección "### Marca — Producto" por novedad (máximo 8), cada una con:
@@ -274,8 +281,9 @@ export async function priceLookup(product) {
     `Contenido del envase que tiene Pame: ${i.contenido_neto || 'no se ve en la foto'}`;
 
   const research = await ask({
-    effort: 'medium',
-    tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 5, user_location: { type: 'approximate', country: 'AR' } }],
+    model: SEARCH,
+    effort: 'low',
+    tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 3, user_location: { type: 'approximate', country: 'AR' } }],
     system: `Hoy es ${today}. Tu única tarea: averiguar el precio ACTUAL en Argentina, en pesos, de UN producto puntual.
 - Buscá solo este producto por marca y nombre. No busques calendarios de adviento ni sus contenidos (regla de sorpresa).
 - Priorizá tiendas argentinas: tienda oficial de la marca, Sephora Argentina, Farmacity, Pigmento, Perfumerías Rouge, Juleriaque, tiendas oficiales en Mercado Libre.
@@ -287,6 +295,7 @@ Respondé breve: tienda, URL, precio en ARS, contenido del tamaño de referencia
   });
 
   return ask({
+    model: CHEAP,
     effort: 'low',
     schema: PRICE_SCHEMA,
     system: `Extraé los datos del precio a partir de la investigación. Reglas:
@@ -333,8 +342,9 @@ export async function ingredientAnalysis(product, { profile }) {
     `Tono / variante: ${product.shade || '-'}\nTipo: ${product.subcategory || product.category}`;
 
   const research = await ask({
-    effort: 'medium',
-    tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 5 }],
+    model: SEARCH,
+    effort: 'low',
+    tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 3 }],
     system: `Tu única tarea: encontrar la lista COMPLETA de ingredientes (INCI) de UN producto puntual.
 - Fuentes recomendadas: INCIDecoder, CosDNA, Skinsort, la web oficial de la marca y tiendas que publiquen la lista (Sephora, Lookfantastic, Farmacity).
 - Buscá solo este producto (regla de sorpresa: nada de calendarios de adviento).
@@ -360,7 +370,7 @@ Respondé con: fuente, URL, si es el producto exacto o uno similar, y la lista I
 }
 
 export async function testKey() {
-  return ask({ effort: 'low', maxTokens: 200, content: 'Respondé solo: "¡Lista!"' });
+  return ask({ model: CHEAP, effort: 'low', maxTokens: 200, content: 'Respondé solo: "¡Lista!"' });
 }
 
 // ---------- Foto oficial del producto ----------
@@ -377,10 +387,11 @@ const IMAGE_SCHEMA = obj({
 export async function productImage(product) {
   const desc = `Producto: ${product.name}\nMarca: ${product.brand || 'desconocida'}\nTono / variante: ${product.shade || '-'}`;
   const research = await ask({
+    model: SEARCH,
     effort: 'low',
     tools: [
-      { type: 'web_search_20260209', name: 'web_search', max_uses: 3 },
-      { type: 'web_fetch_20260209', name: 'web_fetch', max_uses: 3, max_content_tokens: 20000 },
+      { type: 'web_search_20260209', name: 'web_search', max_uses: 2 },
+      { type: 'web_fetch_20260209', name: 'web_fetch', max_uses: 2, max_content_tokens: 8000 },
     ],
     system: `Tu única tarea: conseguir la URL DIRECTA de la foto oficial (packshot sobre fondo claro) de UN producto puntual.
 - Buscá la página del producto en la web oficial de la marca o en una tienda grande (Sephora, Lookfantastic, Farmacity, Ulta, Boots, Notino) y leela con web_fetch.
@@ -390,6 +401,7 @@ Respondé con: página leída, fuente, si es el producto exacto o uno similar, y
     content: desc,
   });
   return ask({
+    model: CHEAP,
     effort: 'low',
     schema: IMAGE_SCHEMA,
     system: 'Extraé los datos. "imagenes": solo URLs de imagen que aparezcan textuales en la investigación, empezando por https://; vacía si no hay ninguna.',

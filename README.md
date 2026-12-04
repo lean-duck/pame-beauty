@@ -10,7 +10,7 @@ PWA personal de maquillaje, piel y pelo. Los datos se guardan solo en el celular
 - **Consultas:** feedback a partir de una foto del resultado o de una pregunta, con historial.
 - **Novedades:** búsqueda web de lanzamientos recientes de sus marcas y cómo encajarían con lo que ya tiene.
 - **Calendarios de adviento:** se pueden llevar varios a la vez, cada uno con sus cuentas. Cada ventanita se fotografía, el producto se suma al neceser y se busca su precio en Argentina (con proporción por tamaño si el mini no se vende) para calcular cuánto valió el calendario. Nunca busca el contenido del calendario, para no arruinar la sorpresa.
-- **Foto oficial:** al guardar un producto, la app busca en la web su foto oficial y la usa en lugar de la que se sacó (se puede volver a "Mi foto" o sacar otra desde la ficha). Para los productos que ya estaban, hay un botón en el neceser.
+- **Foto oficial:** la app busca en la web la foto oficial del producto y la usa en lugar de la que se sacó (sola al guardar, si se activa en Ajustes → Ahorro) (se puede volver a "Mi foto" o sacar otra desde la ficha). Para los productos que ya estaban, hay un botón en el neceser.
 - **Ingredientes:** por producto (o todos juntos) busca la lista INCI en la web (INCIDecoder, CosDNA, Skinsort, sitio oficial) y la analiza: puntaje, ingredientes clave con su valoración, alertas (retinoides, ácidos, fragancia, alérgenos, etc.), si es apto en embarazo o lactancia y consejos según su perfil. Los productos con reparos se marcan en el neceser y se pueden filtrar. Es orientativo, no reemplaza la consulta médica.
 - **Copia de seguridad:** se descarga un `.json` con todo, incluidas las fotos, y se puede restaurar.
 
@@ -63,7 +63,7 @@ Ajustes → **Descargar copia**. Se baja `pame-beauty-AAAA-MM-DD.json` a Descarg
 
 ## Mantenimiento
 
-- **Cambiar el modelo o los prompts:** `js/ai.js` (constante `MODEL` y las funciones `analyzePhoto`, `routine`, etc.).
+- **Cambiar el modelo o los prompts:** `js/ai.js` (constantes `MAIN`, `SEARCH` y `CHEAP`: qué modelo usa cada tarea; y las funciones `analyzePhoto`, `routine`, etc.).
 - **Actualizar el SDK:** bajar el bundle nuevo de `https://esm.sh/@anthropic-ai/sdk@<versión>/es2022/sdk.bundle.mjs` a `js/vendor/`, cambiar el `import` de `js/ai.js` y la lista de `sw.js`.
 - **Publicar cambios:** subirlos al repo. Si se cambia `sw.js`, subir la versión de `CACHE` (`pame-beauty-v2`, …) para forzar la actualización.
 

@@ -477,7 +477,7 @@ async function viewAdd() {
 
 // Después de guardar, busca la foto oficial de lo nuevo en segundo plano (si hay API key).
 async function backgroundImages(ids) {
-  if (!ids.length || !await db.getKV('apiKey')) return;
+  if (!ids.length || !await db.getKV('autoPhotos') || !await db.getKV('apiKey')) return;
   for (const id of ids) {
     const p = await db.get('products', id);
     if (!p || p.webImage) continue;
@@ -1196,6 +1196,9 @@ async function viewSettings() {
         <button class="btn" id="saveKey">Guardar</button>
         <button class="btn secondary" id="testKey">Probar</button>
       </div>
+      <h3 style="margin-top:18px">Ahorro</h3>
+      <label class="check"><input type="checkbox" id="autoPhotos" ${await db.getKV('autoPhotos') ? 'checked' : ''}> Buscar la foto oficial sola al guardar un producto</label>
+      <p class="muted small">Apagado gasta menos: la foto oficial se busca solo cuando tocás "Traer foto oficial" en la ficha o en el neceser. Las búsquedas web usan un modelo más económico que los consejos.</p>
     </div>
 
     <div class="card">
@@ -1236,6 +1239,10 @@ async function viewSettings() {
     const { filled: f2, total: t2 } = profileCompletion(p);
     view.querySelector('.progress div').style.width = Math.round(f2 / t2 * 100) + '%';
     view.querySelector('.progress + p').textContent = `${f2} de ${t2} completos`;
+  };
+  $('#autoPhotos').onchange = async e => {
+    await db.setKV('autoPhotos', e.target.checked);
+    toast(e.target.checked ? 'Se va a buscar la foto oficial al guardar' : 'La foto oficial se busca solo cuando la pidas');
   };
   $('#saveKey').onclick = async () => { await db.setKV('apiKey', $('#key').value.trim()); toast('API key guardada'); };
   $('#testKey').onclick = async () => {
