@@ -3,6 +3,7 @@ import { ROUTINE_TYPES } from './routine-types.js';
 import { TAXONOMY, CATEGORY_ORDER, typeOf, typeInfo, categoryOf } from './taxonomy.js';
 import { PROFILE_SECTIONS, normalizeProfile, profileCompletion } from './profile.js';
 import { icon } from './icons.js';
+import { REACTIONS, reactionInfo, verdict, analyzeReactions, suspectsIn, reactionsText } from './reactions.js';
 import { $, esc, md, toast, loading, compressImage, blobURL, releaseURLs, download, fmtDate, pickFile } from './ui.js';
 
 // El módulo de IA (y el SDK) se carga recién cuando se usa, así la app abre aunque falle.
@@ -22,7 +23,17 @@ const MOMENT_LABEL = { 'mañana': '☀️ Mañana', noche: '🌙 Noche', ambos: 
 let ui = { category: 'todos', search: '', brand: '', type: '', state: '' };
 let pendingAnalysis = null; // { photo, result }
 
-const ctx = async () => ({ profile: await db.getKV('profile'), products: (await db.all('products')).filter(p => p.status !== 'terminado') });
+// Contexto para la IA: perfil, lo que tiene en uso y las reacciones (de todos, también los terminados).
+async function ctx() {
+  const all = await db.all('products');
+  return { profile: await db.getKV('profile'), products: all.filter(p => p.status !== 'terminado'), reactions: reactionsText(all) };
+}
+let currentSuspects = [];
+function loadReactionContext(all) {
+  const a = analyzeReactions(all);
+  currentSuspects = a.suspects;
+  return a;
+}
 
 function setHeader(title, { back = false, subtitle = '' } = {}) {
   titleEl.textContent = title;
@@ -73,8 +84,16 @@ function ingredientWarning(p, prof = currentProfile) {
   if (!g?.encontrado) return null;
   if (isPregnancyStage(prof) && g.embarazo === 'evitar') return `Evitar: ${prof.pregnancy.toLowerCase()}`;
   if (isPregnancyStage(prof) && g.embarazo === 'precaución') return `Precaución: ${prof.pregnancy.toLowerCase()}`;
+  const sus = verdict(p) === 'bad' ? [] : suspectsIn(g.inci, currentSuspects);
+  if (sus.length) return `Tiene ${sus[0].name} (te cayó mal)`;
   if (g.puntaje === 'con reparos' || g.destacados?.some(d => d.valoracion === 'evitar')) return 'Ingredientes con reparos';
   return null;
+}
+function reactionBadge(p) {
+  const v = verdict(p);
+  if (v === 'bad') return `<span class="badge danger">${icon('alert', 12)} Te cayó mal</span>`;
+  if ((p.reactions || []).some(r => r.kind === 'encanto')) return '<span class="badge ok">😍 Favorito</span>';
+  return '';
 }
 function ingredientBadge(p) {
   const w = ingredientWarning(p);
@@ -107,7 +126,7 @@ function ingredientsHTML(p, prof) {
 }
 
 async function analyzeIngredients(p) {
-  const res = await (await loadAI()).ingredientAnalysis(p, { profile: currentProfile });
+  const res = await (await loadAI()).ingredientAnalysis(p, { profile: currentProfile, reactions: (await ctx()).reactions });
   p.ingredients = { ...res, at: Date.now() };
   await db.put('products', p);
   return p;
@@ -213,7 +232,7 @@ function groupedHTML(list) {
                   <div class="item-body">
                     <div class="item-name">${esc(p.name)}</div>
                     <div class="item-sub">${esc(p.brand || 'Sin marca')}${p.shade ? ' · ' + esc(p.shade) : ''}</div>
-                    <div class="badges">${statusBadge(p)}${expiryBadge(p)}${ingredientBadge(p)}</div>
+                    <div class="badges">${statusBadge(p)}${expiryBadge(p)}${reactionBadge(p)}${ingredientBadge(p)}</div>
                   </div>
                   <span class="chev">${icon('chevron', 18)}</span>
                 </a>`).join('')}
@@ -228,6 +247,9 @@ async function viewInventory() {
   currentProfile = normalizeProfile(await db.getKV('profile', {}));
   const products = await db.all('products');
   const active = products.filter(p => p.status !== 'terminado');
+  const rx = loadReactionContext(products);
+  const budget = await db.getKV('budgetUSD');
+  const monthCost = budget ? (await usageSummary()).month.cost : 0;
   const lastBackup = await db.getKV('lastBackupAt');
   const needsBackup = products.length >= 3 && (!lastBackup || Date.now() - lastBackup > 30 * 864e5);
   const review = await db.getKV('review');
@@ -235,6 +257,7 @@ async function viewInventory() {
   const expiring = active.filter(isExpiring).length;
 
   view.innerHTML = `
+    ${budget && monthCost >= budget * 0.8 ? `<div class="banner">${icon('alert', 18)}<span>Este mes llevás <strong>${usd(monthCost)}</strong> de API de un presupuesto de ${usd(budget)}. <a href="#/ajustes">Ver consumo</a></span></div>` : ''}
     ${needsBackup ? `<div class="banner">${icon('save', 18)}<span>Hace un tiempo que no hacés copia de seguridad. <a href="#/ajustes">Hacerla ahora</a></span></div>` : ''}
     <div class="hero">
       <div class="hero-stats">
@@ -246,6 +269,7 @@ async function viewInventory() {
         <button class="btn light" id="camBtn">${icon('camera', 20)} Sacar foto</button>
         <button class="btn glass" id="galBtn">${icon('image', 20)} Galería</button>
       </div>
+      <a class="btn glass block buy-btn" href="#/comprar">${icon('tag', 20)} ¿Me lo compro?</a>
     </div>
 
     ${products.length ? `
@@ -278,6 +302,8 @@ async function viewInventory() {
         <button class="btn secondary block" id="bulkImg">Traer fotos oficiales (${noImg})</button>
       </div>` : ''; })()}`;
     })() : ''}
+
+    ${reactionsCardHTML(rx, products)}
 
     ${active.length >= 2 ? `
       <div class="card accent-card">
@@ -333,6 +359,20 @@ async function viewInventory() {
       try { if (await findWebImage(p)) ok++; else { p.webImageMissing = true; await db.put('products', p); } } catch (e) { console.warn(p.name, e); }
     }
     toast(`Listo: ${ok} foto${ok === 1 ? '' : 's'} encontrada${ok === 1 ? '' : 's'}`);
+    if (location.hash.startsWith('#/inventario') || location.hash === '') viewInventory();
+  };
+  const rxIng = $('#rxIng');
+  if (rxIng) rxIng.onclick = async () => {
+    if (!await guardKey()) return;
+    const todo = rx.missingInci;
+    if (!confirm(`Se van a analizar los ingredientes de ${todo.length} producto${todo.length > 1 ? 's' : ''} (cada uno hace una búsqueda web). ¿Seguir?`)) return;
+    rxIng.disabled = true;
+    const status = $('#rxStatus');
+    for (const [n, p] of todo.entries()) {
+      if (!location.hash.startsWith('#/inventario') && location.hash !== '') break;
+      status.innerHTML = loading(`Analizando ${n + 1} de ${todo.length}: ${p.name}…`);
+      try { await analyzeIngredients(p); } catch (e) { console.warn(p.name, e); }
+    }
     if (location.hash.startsWith('#/inventario') || location.hash === '') viewInventory();
   };
   const reviewBtn = $('#reviewBtn');
@@ -492,6 +532,7 @@ async function viewProduct(id) {
   if (!p) { location.hash = '#/inventario'; return; }
   const cat = categoryOf(p), t = typeOf(p);
   currentProfile = normalizeProfile(await db.getKV('profile', {}));
+  loadReactionContext(await db.all('products'));
   const calName = p.advent ? (await getCal(p.advent.cal))?.name : '';
   setHeader(p.name, { back: true, subtitle: p.brand || '' });
   const i = p.info || {};
@@ -543,6 +584,8 @@ async function viewProduct(id) {
       <button class="btn secondary block" id="ingBtn">${p.ingredients ? 'Volver a analizar' : 'Buscar y analizar ingredientes'}</button>
     </div>
 
+    ${productReactionsHTML(p)}
+
     <div class="card accent-card">
       <div class="card-head">${icon('heart', 20)}<h2>Cómo se combina con lo que tenés</h2></div>
       <div id="combos">${p.combos ? md(p.combos.text) + `<p class="muted small">Analizado el ${fmtDate(p.combos.at)}</p>` : '<p class="muted">Con qué combina, con qué no y en qué orden aplicarlo.</p>'}</div>
@@ -574,6 +617,21 @@ async function viewProduct(id) {
       </div>
     </div>
   `;
+  view.querySelectorAll('[data-rx]').forEach(b => b.onclick = async () => {
+    const fresh = await db.get('products', id);
+    const kind = b.dataset.rx;
+    fresh.reactions = [...(fresh.reactions || []), { at: Date.now(), kind, note: $('#rxNote').value.trim() }];
+    await db.put('products', fresh);
+    const bad = reactionInfo(kind).tone === 'bad';
+    toast(bad && !fresh.ingredients ? 'Anotado. Analizá sus ingredientes para buscar el culpable.' : 'Anotado');
+    viewProduct(id);
+  });
+  view.querySelectorAll('[data-rxdel]').forEach(b => b.onclick = async () => {
+    const fresh = await db.get('products', id);
+    fresh.reactions = (fresh.reactions || []).filter(r => String(r.at) !== b.dataset.rxdel);
+    await db.put('products', fresh);
+    viewProduct(id);
+  });
   view.querySelectorAll('[data-pref]').forEach(b => b.onclick = async () => {
     p.photoPref = b.dataset.pref; await db.put('products', p); viewProduct(id);
   });
@@ -1145,6 +1203,281 @@ async function addAdventPhoto(cal, day, capture) {
   location.hash = '#/agregar';
 }
 
+// ================= REACCIONES =================
+function productReactionsHTML(p) {
+  const sus = verdict(p) === 'bad' ? [] : suspectsIn(p.ingredients?.inci, currentSuspects);
+  const list = [...(p.reactions || [])].reverse();
+  return `
+    <div class="card">
+      <div class="card-head">${icon('face', 20)}<h2>¿Cómo te cayó?</h2></div>
+      ${sus.length ? `<div class="note warn">${icon('alert', 18)}<span>Tiene <strong>${sus.map(x => esc(x.name)).join(', ')}</strong>, que ${sus.length > 1 ? 'están' : 'está'} en productos que te cayeron mal. Probalo primero en una zona chica.</span></div>` : ''}
+      <input type="text" id="rxNote" placeholder="Nota opcional (ej. me ardió en los párpados)" aria-label="Nota">
+      <div class="rx-grid">${REACTIONS.map(r => `<button class="rx-btn t-${r.tone}" data-rx="${r.id}"><span>${r.emoji}</span>${esc(r.label)}</button>`).join('')}</div>
+      ${list.length ? `<ul class="rx-list">${list.map(r => {
+        const info = reactionInfo(r.kind) || { emoji: '•', label: r.kind };
+        return `<li><span class="rx-e">${info.emoji}</span><div><strong>${esc(info.label)}</strong> <span class="muted small">${fmtDate(r.at)}</span>${r.note ? `<div class="small">${esc(r.note)}</div>` : ''}</div><button class="link-btn" data-rxdel="${r.at}" aria-label="Borrar">${icon('close', 14)}</button></li>`;
+      }).join('')}</ul>` : '<p class="muted small">Anotá cómo te fue. Si algo te irrita o te brota, la app cruza los ingredientes para encontrar qué se repite.</p>'}
+    </div>`;
+}
+
+function reactionsCardHTML(rx, products) {
+  const any = products.some(p => p.reactions?.length);
+  if (!any) return '';
+  const link = p => `<a href="#/producto/${p.id}">${esc(p.name)}</a>`;
+  if (!rx.bad.length) {
+    return `<div class="card"><div class="card-head">${icon('face', 20)}<h2>Tu piel y los ingredientes</h2></div>
+      <p class="muted">Ninguna reacción mala registrada 🙌. Si algo te cae mal, anotalo en su ficha y la app busca qué ingrediente se repite.</p></div>`;
+  }
+  const active = products.filter(p => p.status !== 'terminado' && verdict(p) !== 'bad');
+  const risky = rx.suspects.length ? active.filter(p => suspectsIn(p.ingredients?.inci, rx.suspects).length) : [];
+  return `
+    <div class="card">
+      <div class="card-head">${icon('face', 20)}<h2>Tu piel y los ingredientes</h2></div>
+      <p><strong>Te cayeron mal:</strong> ${rx.bad.map(link).join(', ')}</p>
+      ${rx.suspects.length ? `
+        <h3>Ingredientes sospechosos</h3>
+        <ul class="sus-list">${rx.suspects.map(x => `<li><strong>${esc(x.name)}</strong> <span class="muted small">en ${x.count} de ${x.of} productos que te cayeron mal, y en ninguno que te cayó bien</span></li>`).join('')}</ul>
+        ${risky.length ? `<div class="note warn">${icon('alert', 18)}<span>Los tenés en: ${risky.map(link).join(', ')}</span></div>` : ''}`
+      : `<p class="muted small">${rx.badWithInci.length < 2
+        ? 'Para encontrar un ingrediente que se repita hacen falta al menos 2 productos que te hayan caído mal con los ingredientes analizados.'
+        : 'Por ahora no hay un ingrediente que se repita en lo que te cayó mal y no esté en lo que te cae bien.'}</p>`}
+      ${rx.sharedAlerts.length ? `<p class="small">Según el análisis, lo que te cayó mal tiene: ${rx.sharedAlerts.map(a => `<span class="tag">${esc(a.alert)}${a.count > 1 ? ` ×${a.count}` : ''}</span>`).join(' ')}</p>` : ''}
+      <div id="rxStatus"></div>
+      ${rx.missingInci.length ? `<button class="btn secondary block" id="rxIng">Analizar ingredientes de ${rx.missingInci.length} producto${rx.missingInci.length > 1 ? 's' : ''} con reacción</button>` : ''}
+      <p class="muted small">Es una pista para charlar con tu dermatóloga, no un diagnóstico.</p>
+    </div>`;
+}
+
+// ================= ¿ME LO COMPRO? =================
+let buyDraft = { photos: [], price: '', note: '' };
+const VERDICT = {
+  'te conviene': ['ok', '👍', 'Te conviene'],
+  pensalo: ['warn', '🤔', 'Pensalo'],
+  'ya tenés algo así': ['warn', '🔁', 'Ya tenés algo así'],
+  'mejor no': ['danger', '✋', 'Mejor no'],
+};
+
+async function viewBuy() {
+  setHeader('¿Me lo compro?', { back: true, subtitle: 'Antes de comprar, fijate si te conviene' });
+  const checks = await db.all('checks');
+  const { photos } = buyDraft;
+  view.innerHTML = `
+    <div class="card">
+      <p>Sacale una foto al producto en la tienda. <strong>Si podés, sumá otra de la lista de ingredientes</strong> (atrás del envase): así te digo si tiene algo que te cayó mal o que no conviene.</p>
+      ${photos.length ? `<div class="buy-photos">${photos.map((ph, i) => `<div class="bp"><img src="${blobURL(ph)}" alt=""><button data-rm="${i}" aria-label="Quitar foto">${icon('close', 14)}</button></div>`).join('')}</div>` : ''}
+      ${photos.length < 3 ? `<div class="row">
+        <button class="btn ${photos.length ? 'secondary' : ''}" id="bCam">${icon('camera', 18)} ${photos.length ? 'Otra foto' : 'Sacar foto'}</button>
+        <button class="btn ghost" id="bGal">${icon('image', 18)} Galería</button></div>` : ''}
+      <label for="bPrice">Precio que ves ($, opcional)</label>
+      <input type="text" inputmode="numeric" id="bPrice" value="${esc(buyDraft.price)}" placeholder="Ej: 32000">
+      <label for="bNote">¿Algo más? (opcional)</label>
+      <textarea id="bNote" placeholder="Ej: lo quiero para las ojeras">${esc(buyDraft.note)}</textarea>
+      <div id="bRes"></div>
+      <button class="btn block" id="bGo" ${photos.length ? '' : 'disabled'} style="margin-top:12px">${icon('wand', 18)} Analizar</button>
+      <p class="muted small">Es una consulta a la IA, sin búsqueda web. La lista completa de ingredientes se puede buscar después si hace falta.</p>
+    </div>
+    ${checks.length ? `<h2 class="section-title">Lo que miraste antes</h2>
+    <div class="list">${checks.map(c => {
+      const [cls, emo, label] = VERDICT[c.result?.veredicto] || ['', '•', ''];
+      return `<a class="item" href="#/comprar/${c.id}">
+        ${c.photos?.[0] ? `<img class="thumb" src="${blobURL(c.photos[0])}" alt="" loading="lazy">` : `<div class="thumb noimg c-rose">${icon('tag', 22)}</div>`}
+        <div class="item-body"><div class="item-name">${esc(c.result?.producto?.nombre || 'Producto')}</div>
+          <div class="item-sub">${esc(c.result?.producto?.marca || '')} · ${fmtDate(c.createdAt)}</div>
+          <div class="badges"><span class="badge ${cls}">${emo} ${label}</span>${c.productId ? '<span class="badge ok">Lo compraste</span>' : ''}</div></div>
+        <span class="chev">${icon('chevron', 18)}</span></a>`;
+    }).join('')}</div>` : ''}`;
+
+  const keep = () => { buyDraft.price = $('#bPrice').value; buyDraft.note = $('#bNote').value; };
+  const add = async capture => {
+    keep();
+    const f = await pickFile({ capture });
+    if (!f) return;
+    buyDraft.photos.push(await compressImage(f));
+    viewBuy();
+  };
+  if ($('#bCam')) $('#bCam').onclick = () => add('environment');
+  if ($('#bGal')) $('#bGal').onclick = () => add();
+  view.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { keep(); buyDraft.photos.splice(Number(b.dataset.rm), 1); viewBuy(); });
+  $('#bGo').onclick = async () => {
+    keep();
+    if (!await guardKey()) return;
+    const btn = $('#bGo'); btn.disabled = true;
+    const price = String(buyDraft.price).replace(/[^\d]/g, '');
+    const r = await runAI($('#bRes'), 'Mirando el producto y comparando con tu neceser…', async () =>
+      (await loadAI()).buyCheck(buyDraft.photos, { price, note: buyDraft.note.trim() }, await ctx()));
+    if (!r) { btn.disabled = false; return; }
+    const id = db.uid();
+    await db.put('checks', { id, createdAt: Date.now(), photos: buyDraft.photos, price, note: buyDraft.note.trim(), result: r, ingredients: null, productId: null });
+    // Se guardan los últimos 20.
+    for (const old of (await db.all('checks')).slice(20)) await db.del('checks', old.id);
+    buyDraft = { photos: [], price: '', note: '' };
+    location.hash = `#/comprar/${id}`;
+  };
+}
+
+async function viewBuyResult(id) {
+  const c = await db.get('checks', id);
+  if (!c) { location.replace('#/comprar'); return; }
+  currentProfile = normalizeProfile(await db.getKV('profile', {}));
+  const all = await db.all('products');
+  const rx = loadReactionContext(all);
+  const r = c.result, pr = r.producto || {};
+  setHeader(pr.nombre || '¿Me lo compro?', { back: true, subtitle: pr.marca || '' });
+  const [cls, emo, label] = VERDICT[r.veredicto] || ['', '•', r.veredicto];
+  const inci = c.ingredients?.inci?.length ? c.ingredients.inci : r.inci_visible;
+  const sus = suspectsIn(inci, rx.suspects);
+  const byId = Object.fromEntries(all.map(p => [p.id, p]));
+  const similar = (r.parecidos || []).filter(x => byId[x.id]);
+  const preg = isPregnancyStage(currentProfile) && r.embarazo !== 'apto';
+  const pseudo = { ingredients: c.ingredients };
+  const list = (title, items) => items?.length ? `<h3>${title}</h3><ul>${items.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+
+  view.innerHTML = `
+    ${c.photos?.length ? `<div class="product-hero"><img src="${blobURL(c.photos[0])}" alt=""></div>` : ''}
+    <div class="verdict v-${cls}">
+      <span class="v-emoji">${emo}</span>
+      <div><strong>${esc(label)}</strong><p>${esc(r.resumen)}</p></div>
+    </div>
+    ${sus.length ? `<div class="note danger">${icon('alert', 18)}<span>Tiene <strong>${sus.map(x => esc(x.name)).join(', ')}</strong>, que ${sus.length > 1 ? 'están' : 'está'} en productos que te cayeron mal.</span></div>` : ''}
+    ${preg ? `<div class="note ${r.embarazo === 'evitar' ? 'danger' : 'warn'}">${icon('alert', 18)}<span><strong>Embarazo y lactancia: ${esc(r.embarazo)}.</strong> ${esc(r.embarazo_motivo)}</span></div>` : ''}
+
+    ${r.identificado ? `
+    <div class="card">
+      <div class="tags">
+        ${pr.tipo ? `<span class="tag">${esc(typeInfo(pr.tipo)?.label || pr.subcategoria || '')}</span>` : ''}
+        ${!preg ? `<span class="badge ${PREG_CLASS[r.embarazo] || ''}">Embarazo: ${esc(r.embarazo)}</span>` : ''}
+        ${(r.alertas || []).map(a => `<span class="tag">${esc(a)}</span>`).join('')}
+      </div>
+      ${pr.para_que_sirve ? `<h3>Para qué sirve</h3><p>${esc(pr.para_que_sirve)}</p>` : ''}
+      ${similar.length ? `<h3>Lo que ya tenés parecido</h3><ul>${similar.map(x => `<li><a href="#/producto/${x.id}">${esc(byId[x.id].name)}</a> <span class="muted small">${esc(x.motivo)}</span></li>`).join('')}</ul>` : ''}
+      ${list('Combina con', r.combina_con)}
+      ${list('Cuidado con', r.cuidado_con)}
+      ${r.precio_comentario ? `<h3>Precio${c.price ? ` ($${Number(c.price).toLocaleString('es-AR')})` : ''}</h3><p>${esc(r.precio_comentario)}</p>` : ''}
+      ${list('Consejos', r.consejos)}
+    </div>
+
+    <div class="card">
+      <div class="card-head">${icon('search', 20)}<h2>Ingredientes</h2></div>
+      <div id="bIngBox">${c.ingredients ? ingredientsHTML(pseudo, currentProfile)
+        : r.inci_visible?.length ? `<details class="inci"><summary>Leí ${r.inci_visible.length} ingredientes de la etiqueta</summary><p class="small">${r.inci_visible.map(esc).join(', ')}</p></details>`
+        : '<p class="muted">No se ve la lista de ingredientes en las fotos.</p>'}</div>
+      ${c.ingredients ? '' : '<button class="btn secondary block" id="bIng">Buscar y analizar ingredientes (búsqueda web)</button>'}
+    </div>` : ''}
+
+    <div class="row center" style="margin-top:8px">
+      ${c.productId && byId[c.productId] ? `<a class="btn secondary" href="#/producto/${c.productId}">Ver en tu neceser</a>`
+        : r.identificado ? `<button class="btn" id="bBought">${icon('bottle', 18)} Lo compré: sumarlo al neceser</button>` : ''}
+      <button class="link-btn danger-text" id="bDel">${icon('trash', 16)} Borrar</button>
+    </div>
+    <p class="muted small" style="text-align:center">Analizado el ${fmtDate(c.createdAt)}. Es orientativo.</p>`;
+
+  const bIng = $('#bIng');
+  if (bIng) bIng.onclick = async () => {
+    if (!await guardKey()) return;
+    bIng.disabled = true;
+    const res = await runAI($('#bIngBox'), 'Buscando la lista de ingredientes y analizándola…', async () =>
+      (await loadAI()).ingredientAnalysis({ name: pr.nombre, brand: pr.marca, shade: pr.tono_o_variante, subcategory: pr.subcategoria, category: pr.categoria },
+        { profile: currentProfile, reactions: (await ctx()).reactions }));
+    if (!res) { bIng.disabled = false; return; }
+    c.ingredients = { ...res, at: Date.now() };
+    await db.put('checks', c);
+    viewBuyResult(id);
+  };
+  const bBought = $('#bBought');
+  if (bBought) bBought.onclick = async () => {
+    const pid = db.uid();
+    const t = typeInfo(pr.tipo) ? pr.tipo : typeOf({ category: pr.categoria, subcategory: pr.subcategoria, name: pr.nombre });
+    await db.put('products', {
+      id: pid, createdAt: Date.now(),
+      name: pr.nombre || 'Producto', brand: pr.marca || '', shade: pr.tono_o_variante || '',
+      category: typeInfo(t)?.category || pr.categoria, type: t, subcategory: pr.subcategoria,
+      status: 'nuevo', openedAt: null, notes: c.price ? `Comprado a $${Number(c.price).toLocaleString('es-AR')}` : '',
+      photo: c.photos?.[0] || null, info: pr, combos: null,
+      ...(c.ingredients ? { ingredients: c.ingredients } : {}),
+    });
+    c.productId = pid;
+    await db.put('checks', c);
+    toast('Sumado al neceser ✨');
+    location.hash = `#/producto/${pid}`;
+    backgroundImages([pid]);
+  };
+  $('#bDel').onclick = async () => {
+    if (!confirm('¿Borrar este análisis?')) return;
+    await db.del('checks', id);
+    location.replace('#/comprar');
+  };
+}
+
+// ================= CONSUMO DE LA API =================
+const usd = n => `US$ ${n > 0 && n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
+const tokens = n => {
+  const f = x => x.toLocaleString('es-AR', { maximumFractionDigits: 1 });
+  return n >= 1e6 ? `${f(n / 1e6)} M` : n >= 1e3 ? `${f(n / 1e3)} k` : String(n);
+};
+const modelName = id => {
+  const m = String(id || '').replace(/^claude-/, '').match(/^([a-z]+)-(\d+)(?:-(\d+))?/);
+  return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] && m[3].length < 3 ? '.' + m[3] : ''}` : (id || 'Otro');
+};
+
+async function usageSummary() {
+  const all = await db.all('usage');
+  const now = new Date();
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  const prevStart = new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime();
+  const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const sum = list => list.reduce((a, u) => ({
+    cost: a.cost + (u.cost || 0), calls: a.calls + 1, searches: a.searches + (u.searches || 0),
+    input: a.input + (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0), output: a.output + (u.output || 0),
+  }), { cost: 0, calls: 0, searches: 0, input: 0, output: 0 });
+  const group = (list, keyFn) => {
+    const m = new Map();
+    list.forEach(u => { const k = keyFn(u); m.set(k, [...(m.get(k) || []), u]); });
+    return [...m.entries()].map(([name, l]) => ({ name, ...sum(l) })).sort((a, b) => b.cost - a.cost);
+  };
+  const month = all.filter(u => u.createdAt >= monthStart);
+  return {
+    month: sum(month),
+    prev: sum(all.filter(u => u.createdAt >= prevStart && u.createdAt < monthStart)),
+    today: sum(all.filter(u => u.createdAt >= dayStart)),
+    total: sum(all),
+    since: all.length ? all[all.length - 1].createdAt : null,
+    byFeature: group(month, u => u.feature || 'Otros'),
+    byModel: group(month, u => modelName(u.model)),
+  };
+}
+
+function usageCardHTML(s, budget) {
+  const pct = budget ? Math.min(100, Math.round(s.month.cost / budget * 100)) : 0;
+  const max = Math.max(...s.byFeature.map(f => f.cost), 0.000001);
+  const monthName = new Date().toLocaleDateString('es-AR', { month: 'long' });
+  return `
+    <div class="card">
+      <div class="card-head">${icon('tag', 20)}<h2>Consumo de la API</h2></div>
+      <div class="usage-big"><strong>${usd(s.month.cost)}</strong><span>en ${monthName} · ${s.month.calls} consulta${s.month.calls === 1 ? '' : 's'}</span></div>
+      ${budget ? `<div class="progress ${pct >= 100 ? 'over' : pct >= 80 ? 'near' : ''}"><div style="width:${pct}%"></div></div>
+        <p class="muted small">${pct}% del presupuesto de ${usd(budget)} por mes</p>` : ''}
+      <div class="kv"><span>Hoy</span><strong>${usd(s.today.cost)}</strong></div>
+      <div class="kv"><span>Mes anterior</span><strong>${usd(s.prev.cost)}</strong></div>
+      <div class="kv"><span>Tokens del mes</span><strong>${tokens(s.month.input)} entrada · ${tokens(s.month.output)} salida</strong></div>
+      <div class="kv"><span>Búsquedas web del mes</span><strong>${s.month.searches} (${usd(s.month.searches * 0.01)})</strong></div>
+      ${s.byFeature.length ? `
+        <h3>En qué se gastó este mes</h3>
+        <ul class="usage-list">${s.byFeature.map(f => `<li>
+          <div class="ul-top"><span>${esc(f.name)} <span class="muted small">×${f.calls}</span></span><strong>${usd(f.cost)}</strong></div>
+          <div class="ul-bar"><div style="width:${Math.max(2, f.cost / max * 100)}%"></div></div></li>`).join('')}</ul>
+        <h3>Por modelo</h3>
+        <ul class="usage-list">${s.byModel.map(m => `<li><div class="ul-top"><span>${esc(m.name)} <span class="muted small">×${m.calls} · ${tokens(m.input + m.output)} tokens</span></span><strong>${usd(m.cost)}</strong></div></li>`).join('')}</ul>`
+        : '<p class="muted small">Todavía no hay consumo registrado este mes.</p>'}
+      <label for="budget">Presupuesto mensual (US$, opcional)</label>
+      <div class="price-edit">
+        <input type="text" inputmode="decimal" id="budget" value="${budget || ''}" placeholder="Ej: 5">
+        <button class="btn secondary" id="saveBudget">Guardar</button>
+      </div>
+      <p class="muted small">Si se pasa del 80%, te aviso en el neceser. Es un estimado con los precios públicos de cada modelo y cuenta solo lo usado desde este celular${s.since ? ` desde el ${fmtDate(s.since)}` : ''}. El gasto exacto y el límite real están en console.anthropic.com (Usage y Limits).</p>
+      ${s.total.calls ? '<button class="link-btn" id="clearUsage">Borrar el registro</button>' : '<span id="clearUsage" hidden></span>'}
+    </div>`;
+}
+
 // ================= AJUSTES =================
 function profileFieldHTML(f, profile) {
   const val = profile[f.id];
@@ -1201,6 +1534,8 @@ async function viewSettings() {
       <p class="muted small">Apagado gasta menos: la foto oficial se busca solo cuando tocás "Traer foto oficial" en la ficha o en el neceser. Las búsquedas web usan un modelo más económico que los consejos.</p>
     </div>
 
+    ${usageCardHTML(await usageSummary(), await db.getKV('budgetUSD'))}
+
     <div class="card">
       <div class="card-head">${icon('save', 20)}<h2>Copia de seguridad</h2></div>
       <p class="muted">Todo se guarda en este celular. Bajá una copia de vez en cuando (incluye fotos) y guardala en Drive.</p>
@@ -1239,6 +1574,18 @@ async function viewSettings() {
     const { filled: f2, total: t2 } = profileCompletion(p);
     view.querySelector('.progress div').style.width = Math.round(f2 / t2 * 100) + '%';
     view.querySelector('.progress + p').textContent = `${f2} de ${t2} completos`;
+  };
+  $('#saveBudget').onclick = async () => {
+    const v = Number(String($('#budget').value).replace(',', '.')) || null;
+    await db.setKV('budgetUSD', v);
+    toast(v ? `Presupuesto: ${usd(v)} por mes` : 'Sin presupuesto');
+    viewSettings();
+  };
+  $('#clearUsage').onclick = async () => {
+    if (!confirm('¿Borrar el registro de consumo de este celular? No cambia nada en tu cuenta de la API.')) return;
+    for (const u of await db.all('usage')) await db.del('usage', u.id);
+    toast('Registro borrado');
+    viewSettings();
   };
   $('#autoPhotos').onchange = async e => {
     await db.setKV('autoPhotos', e.target.checked);
@@ -1280,7 +1627,7 @@ async function route() {
   const [path, query = ''] = location.hash.slice(1).split('?');
   const parts = path.split('/').filter(Boolean);
   const params = new URLSearchParams(query);
-  const tab = { producto: 'inventario', agregar: pendingAnalysis?.advent ? 'adviento' : 'inventario', rutina: 'rutinas' }[parts[0]] || parts[0] || 'inventario';
+  const tab = { producto: 'inventario', comprar: 'inventario', agregar: pendingAnalysis?.advent ? 'adviento' : 'inventario', rutina: 'rutinas' }[parts[0]] || parts[0] || 'inventario';
   document.querySelectorAll('.tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === tab));
   try {
     switch (parts[0]) {
@@ -1299,6 +1646,7 @@ async function route() {
         }
         return parts[2] === 'dia' ? await viewAdventDay(parts[1], Number(parts[3])) : await viewAdvent(parts[1]);
       }
+      case 'comprar': return parts[1] ? await viewBuyResult(parts[1]) : await viewBuy();
       case 'ajustes': return await viewSettings();
       default: return await viewInventory();
     }

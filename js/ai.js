@@ -1,7 +1,7 @@
 // Llamadas a Claude directo desde el celular (uso personal, la API key queda guardada en el dispositivo).
 // SDK incluido en el repo (bundle de esm.sh) para no depender de un CDN al abrir la app.
 import Anthropic from './vendor/anthropic-sdk-1.14.0.mjs';
-import { getKV } from './db.js';
+import { getKV, put as dbPut, uid } from './db.js';
 import { ROUTINE_TYPES } from './routine-types.js';
 import { profileText } from './profile.js';
 import { ALL_TYPE_IDS, TAXONOMY, CATEGORY_ORDER, typeOf, typeInfo } from './taxonomy.js';
@@ -14,6 +14,40 @@ export { ROUTINE_TYPES, profileText };
 const MAIN = 'claude-opus-5-5';
 const SEARCH = 'claude-sonnet-5-5';
 const CHEAP = 'claude-haiku-5-5';
+
+// ---------- Consumo ----------
+// Precios públicos en US$ por millón de tokens (diciembre 2026). La búsqueda web cuesta US$ 10 cada 1000.
+// Sirve para estimar: el valor exacto está en console.anthropic.com → Usage.
+export const PRICES = {
+  'claude-opus-5-5': { in: 4, out: 20, name: 'Opus 5.5' },
+  'claude-sonnet-5-5': { in: 2, out: 10, name: 'Sonnet 5.5' },
+  'claude-haiku-5-5': { in: 0.10, out: 0.50, name: 'Haiku 5.5' },
+  'claude-opus-5': { in: 5, out: 25, name: 'Opus 5' },
+  'claude-opus-4-8': { in: 5, out: 25, name: 'Opus 4.8' },
+  'claude-sonnet-5': { in: 2, out: 10, name: 'Sonnet 5' },
+};
+export const SEARCH_PRICE = 0.01;
+const priceOf = model => PRICES[model] || PRICES[Object.keys(PRICES).find(k => model?.startsWith(k))] || PRICES[MAIN];
+export function costOf(u) {
+  const pr = priceOf(u.model);
+  return (u.input * pr.in + u.cacheWrite * pr.in * 1.25 + u.cacheRead * pr.in * 0.05 + u.output * pr.out) / 1e6
+    + u.searches * SEARCH_PRICE;
+}
+async function recordUsage(feature, responses) {
+  const u = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, searches: 0, fetches: 0 };
+  for (const r of responses) {
+    const x = r.usage || {};
+    u.input += x.input_tokens || 0;
+    u.output += x.output_tokens || 0;
+    u.cacheWrite += x.cache_creation_input_tokens || 0;
+    u.cacheRead += x.cache_read_input_tokens || 0;
+    u.searches += x.server_tool_use?.web_search_requests || 0;
+    u.fetches += x.server_tool_use?.web_fetch_requests || 0;
+  }
+  const entry = { id: uid(), createdAt: Date.now(), feature, model: responses.at(-1)?.model || '', ...u };
+  entry.cost = costOf(entry);
+  try { await dbPut('usage', entry); } catch (e) { console.warn('No se pudo registrar el consumo', e); }
+}
 
 const BASE_SYSTEM = `Sos la asesora personal de belleza de Pame: maquillaje, cuidado de la piel y cuidado del pelo.
 Hablás en español rioplatense, cálida y directa, sin vueltas ni relleno.
@@ -31,7 +65,7 @@ async function client() {
 }
 
 // Llamada genérica. Si hay schema devuelve el objeto JSON; si no, el texto.
-async function ask({ system = '', content, schema, tools, effort = 'medium', maxTokens = 16000, model = MAIN }) {
+async function ask({ system = '', content, schema, tools, effort = 'medium', maxTokens = 16000, model = MAIN, feature = 'Otros' }) {
   const c = await client();
   const messages = [{ role: 'user', content }];
   const params = {
@@ -46,16 +80,20 @@ async function ask({ system = '', content, schema, tools, effort = 'medium', max
   };
 
   let response;
+  const responses = [];
   try {
     for (let i = 0; i < 5; i++) {
       response = await c.beta.messages.create(params);
+      responses.push(response);
       // Las búsquedas web largas pueden pausar el turno: se reenvía para que continúe.
       if (response.stop_reason !== 'pause_turn') break;
       messages.push({ role: 'assistant', content: response.content });
     }
   } catch (err) {
+    if (responses.length) recordUsage(feature, responses);
     throw new AIError(friendlyError(err));
   }
+  recordUsage(feature, responses);
 
   if (response.stop_reason === 'refusal') {
     throw new AIError('Claude no pudo responder esta consulta. Probá reformularla.');
@@ -93,6 +131,9 @@ function friendlyError(err) {
 }
 
 // ---------- Contexto compartido ----------
+const contextText = (profile, products, reactions) =>
+  `${profileText(profile)}\n\n${inventoryText(products)}${reactions ? `\n\n${reactions}` : ''}`;
+
 export function inventoryText(products) {
   if (!products.length) return 'Inventario: vacío.';
   const ing = p => {
@@ -144,8 +185,8 @@ const PRODUCT_SCHEMA = obj({
 });
 
 // ---------- Funciones de la app ----------
-export async function analyzePhoto(photo, { profile, products }) {
-  const res = await ask({
+export async function analyzePhoto(photo, { profile, products, reactions }) {
+  const res = await ask({ feature: 'Reconocer productos',
     effort: 'medium',
     schema: obj({ productos: { type: 'array', items: PRODUCT_SCHEMA }, comentario: str }),
     system: `Tu tarea: identificar TODOS los productos de belleza visibles en la foto (puede haber uno o varios).
@@ -161,26 +202,26 @@ ${TYPE_GUIDE}
 - "comentario": una línea sobre la foto (ej. si conviene sacarla más cerca).`,
     content: [
       await imageBlock(photo),
-      { type: 'text', text: `${profileText(profile)}\n\n${inventoryText(products)}\n\nIdentificá los productos de la foto.` },
+      { type: 'text', text: `${contextText(profile, products, reactions)}\n\nIdentificá los productos de la foto.` },
     ],
   });
   return res;
 }
 
-export async function combinations(product, { profile, products }) {
-  return ask({
+export async function combinations(product, { profile, products, reactions }) {
+  return ask({ feature: 'Combinaciones',
     effort: 'medium',
     system: `Respondé en Markdown breve con estas secciones:
 ### Combina bien con
 ### Mejor no combinar con
 ### Orden de aplicación
 Usá SOLO productos del inventario (nombrados como están). Si falta algo clave que potenciaría este producto, sumá una sección "### Le vendría bien sumar" con 1 o 2 tipos de producto (no marcas obligatorias).`,
-    content: `${profileText(profile)}\n\n${inventoryText(products)}\n\nProducto a analizar: ${product.name} (${product.brand || 'sin marca'}), ${product.subcategory || product.category}.\nPara qué sirve: ${product.info?.para_que_sirve || '-'}\nIngredientes clave: ${(product.info?.ingredientes_clave || []).join(', ') || '-'}`,
+    content: `${contextText(profile, products, reactions)}\n\nProducto a analizar: ${product.name} (${product.brand || 'sin marca'}), ${product.subcategory || product.category}.\nPara qué sirve: ${product.info?.para_que_sirve || '-'}\nIngredientes clave: ${(product.info?.ingredientes_clave || []).join(', ') || '-'}`,
   });
 }
 
-export async function inventoryReview({ profile, products }) {
-  return ask({
+export async function inventoryReview({ profile, products, reactions }) {
+  return ask({ feature: 'Diagnóstico del neceser',
     effort: 'medium',
     system: `Hacé un diagnóstico del inventario en Markdown con estas secciones:
 ### Lo que tenés cubierto
@@ -189,13 +230,13 @@ export async function inventoryReview({ profile, products }) {
 ### Combinaciones a evitar
 ### Próximos pasos
 Sé concreta y breve: viñetas cortas.`,
-    content: `${profileText(profile)}\n\n${inventoryText(products)}`,
+    content: `${contextText(profile, products, reactions)}`,
   });
 }
 
-export async function routine(typeId, note, { profile, products }) {
+export async function routine(typeId, note, { profile, products, reactions }) {
   const type = ROUTINE_TYPES.find(t => t.id === typeId)?.label || typeId;
-  return ask({
+  return ask({ feature: 'Rutinas',
     effort: 'medium',
     schema: obj({
       titulo: str,
@@ -213,21 +254,21 @@ export async function routine(typeId, note, { profile, products }) {
 - "tip": un consejo corto o "".
 - "faltantes": tipos de producto que mejorarían la rutina y no están en el inventario (vacío si no falta nada).
 Respetá incompatibilidades (ej. retinoides con ácidos fuertes) y el momento del día.`,
-    content: `${profileText(profile)}\n\n${inventoryText(products)}\n\nTipo de rutina: ${type}\nPedido extra: ${note || 'ninguno'}`,
+    content: `${contextText(profile, products, reactions)}\n\nTipo de rutina: ${type}\nPedido extra: ${note || 'ninguno'}`,
   });
 }
 
-export async function consult({ text, photo, routineText, history }, { profile, products }) {
+export async function consult({ text, photo, routineText, history }, { profile, products, reactions }) {
   const content = [];
   if (photo) content.push(await imageBlock(photo));
   content.push({
     type: 'text',
-    text: `${profileText(profile)}\n\n${inventoryText(products)}\n\n` +
+    text: `${contextText(profile, products, reactions)}\n\n` +
       (routineText ? `Rutina sobre la que consulta:\n${routineText}\n\n` : '') +
       (history ? `Consultas anteriores recientes (para contexto):\n${history}\n\n` : '') +
       `Consulta de Pame: ${text}`,
   });
-  return ask({
+  return ask({ feature: 'Consultas',
     effort: 'medium',
     system: `Pame te pide feedback o consejo (puede mandar foto de su maquillaje, piel o pelo).
 Respondé en Markdown breve: qué está bien, qué ajustaría y cómo, priorizando productos que ya tiene.
@@ -239,7 +280,7 @@ Si hay foto, mirala con atención y sé específica. Si algo parece un problema 
 export async function news({ profile, products, focus }) {
   const brands = [...new Set(products.map(p => p.brand).filter(Boolean))].slice(0, 15);
   const today = new Date().toLocaleDateString('es-AR', { year: 'numeric', month: 'long', day: 'numeric' });
-  return ask({
+  return ask({ feature: 'Novedades',
     model: SEARCH,
     effort: 'medium',
     tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 4, user_location: { type: 'approximate', country: 'AR' } }],
@@ -280,7 +321,7 @@ export async function priceLookup(product) {
     `Tono / variante: ${product.shade || '-'}\nTipo: ${product.subcategory || product.category}\n` +
     `Contenido del envase que tiene Pame: ${i.contenido_neto || 'no se ve en la foto'}`;
 
-  const research = await ask({
+  const research = await ask({ feature: 'Precios (adviento)',
     model: SEARCH,
     effort: 'low',
     tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 3, user_location: { type: 'approximate', country: 'AR' } }],
@@ -294,7 +335,7 @@ Respondé breve: tienda, URL, precio en ARS, contenido del tamaño de referencia
     content: desc,
   });
 
-  return ask({
+  return ask({ feature: 'Precios (adviento)',
     model: CHEAP,
     effort: 'low',
     schema: PRICE_SCHEMA,
@@ -337,11 +378,11 @@ const INGREDIENTS_SCHEMA = obj({
   consejos: strArr,
 });
 
-export async function ingredientAnalysis(product, { profile }) {
+export async function ingredientAnalysis(product, { profile, reactions }) {
   const desc = `Producto: ${product.name}\nMarca: ${product.brand || 'desconocida'}\n` +
     `Tono / variante: ${product.shade || '-'}\nTipo: ${product.subcategory || product.category}`;
 
-  const research = await ask({
+  const research = await ask({ feature: 'Ingredientes',
     model: SEARCH,
     effort: 'low',
     tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 3 }],
@@ -354,7 +395,7 @@ Respondé con: fuente, URL, si es el producto exacto o uno similar, y la lista I
     content: desc,
   });
 
-  return ask({
+  return ask({ feature: 'Ingredientes',
     effort: 'medium',
     schema: INGREDIENTS_SCHEMA,
     system: `Analizá los ingredientes del producto a partir de la lista INCI encontrada, como lo haría un cosmetólogo.
@@ -365,12 +406,12 @@ Respondé con: fuente, URL, si es el producto exacto o uno similar, y la lista I
 - "para_vos": cruzá con el perfil de Pame (tipo de piel, sensibilidad, embarazo/lactancia, alergias, pelo) en 1 o 2 oraciones.
 - "consejos": cómo usarlo mejor o qué cuidar (ej. "usalo de noche y protector solar al día siguiente"). Máximo 4.
 - Si la coincidencia es "similar", tenelo en cuenta y no seas tajante.`,
-    content: `${profileText(profile)}\n\n${desc}\n\nInvestigación:\n${research}`,
+    content: `${profileText(profile)}${reactions ? `\n\n${reactions}` : ''}\n\n${desc}\n\nInvestigación:\n${research}`,
   });
 }
 
 export async function testKey() {
-  return ask({ model: CHEAP, effort: 'low', maxTokens: 200, content: 'Respondé solo: "¡Lista!"' });
+  return ask({ feature: 'Prueba de la key', model: CHEAP, effort: 'low', maxTokens: 200, content: 'Respondé solo: "¡Lista!"' });
 }
 
 // ---------- Foto oficial del producto ----------
@@ -386,7 +427,7 @@ const IMAGE_SCHEMA = obj({
 
 export async function productImage(product) {
   const desc = `Producto: ${product.name}\nMarca: ${product.brand || 'desconocida'}\nTono / variante: ${product.shade || '-'}`;
-  const research = await ask({
+  const research = await ask({ feature: 'Foto oficial',
     model: SEARCH,
     effort: 'low',
     tools: [
@@ -400,11 +441,60 @@ export async function productImage(product) {
 Respondé con: página leída, fuente, si es el producto exacto o uno similar, y hasta 3 URLs de imagen en orden de preferencia.`,
     content: desc,
   });
-  return ask({
+  return ask({ feature: 'Foto oficial',
     model: CHEAP,
     effort: 'low',
     schema: IMAGE_SCHEMA,
     system: 'Extraé los datos. "imagenes": solo URLs de imagen que aparezcan textuales en la investigación, empezando por https://; vacía si no hay ninguna.',
     content: `${desc}\n\nInvestigación:\n${research}`,
+  });
+}
+
+// ---------- ¿Me lo compro? ----------
+// Una sola llamada con las fotos (frente y, si hay, la etiqueta de ingredientes), sin búsqueda web.
+// La lista completa de ingredientes se busca aparte solo si Pame la pide.
+const BUY_SCHEMA = obj({
+  identificado: { type: 'boolean' },
+  producto: PRODUCT_SCHEMA,
+  veredicto: { type: 'string', enum: ['te conviene', 'pensalo', 'ya tenés algo así', 'mejor no'] },
+  resumen: str,
+  parecidos: { type: 'array', items: obj({ id: str, motivo: str }) },
+  combina_con: strArr,
+  cuidado_con: strArr,
+  inci_visible: strArr,
+  embarazo: { type: 'string', enum: ['apto', 'precaución', 'evitar', 'sin datos'] },
+  embarazo_motivo: str,
+  alertas: { type: 'array', items: { type: 'string', enum: ALERT_TYPES } },
+  precio_comentario: str,
+  consejos: strArr,
+});
+
+export async function buyCheck(photos, { price, note }, { profile, products, reactions }) {
+  const content = [];
+  for (const ph of photos) content.push(await imageBlock(ph));
+  content.push({
+    type: 'text',
+    text: `${contextText(profile, products, reactions)}\n\n` +
+      'Pame está en una tienda mirando este producto y quiere saber si le conviene comprarlo.' +
+      (price ? `\nPrecio que ve: ${price} pesos` : '') + (note ? `\nLo que comenta: ${note}` : ''),
+  });
+  return ask({
+    feature: '¿Me lo compro?',
+    effort: 'medium',
+    schema: BUY_SCHEMA,
+    system: `Ayudala a decidir una compra, como una amiga que sabe: honesta y concreta.
+- "producto": la ficha del producto de las fotos (mismas reglas que al cargar un producto). "tipo" debe ser uno de estos ids, de la misma "categoria":
+${TYPE_GUIDE}
+- "veredicto": "te conviene" si suma algo que no tiene y le va a su perfil; "pensalo" si tiene pros y contras; "ya tenés algo así" si duplica lo que tiene; "mejor no" si no le va (piel, embarazo, ingredientes que le cayeron mal).
+- "resumen": 2 o 3 oraciones con el porqué.
+- "parecidos": productos del inventario que cumplen la misma función (id exacto y en qué se parecen). Vacío si no hay.
+- "combina_con" y "cuidado_con": nombres de productos del inventario.
+- "inci_visible": la lista de ingredientes SOLO si se lee en alguna foto, tal cual; vacía si no se ve. No la inventes.
+- "embarazo" y "alertas": con lo que se ve en la etiqueta o lo que se sabe con seguridad del producto; "sin datos" si no se puede saber.
+- Si registró reacciones o hay ingredientes sospechosos, revisá si este producto los tiene y decilo.
+- "precio_comentario": solo si dio un precio: si parece razonable para lo que es (sin buscar en la web); "" si no.
+- "consejos": cómo sacarle provecho o qué revisar antes de comprar. Máximo 3.
+- Si no se reconoce el producto, "identificado": false y pedí una foto mejor en "resumen".`,
+    content,
   });
 }

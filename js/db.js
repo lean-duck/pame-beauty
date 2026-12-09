@@ -1,7 +1,8 @@
 // Almacenamiento local en IndexedDB. Todo vive en el celular.
 const DB_NAME = 'pame-beauty';
-const DB_VERSION = 1;
-export const STORES = ['products', 'routines', 'consults', 'news', 'kv'];
+const DB_VERSION = 2;
+// usage: registro de consumo de la API · checks: análisis de "¿Me lo compro?"
+export const STORES = ['products', 'routines', 'consults', 'news', 'usage', 'checks', 'kv'];
 
 let dbPromise;
 function open() {
@@ -91,7 +92,7 @@ export async function exportBackup({ includeApiKey = false } = {}) {
   const data = { app: 'pame-beauty', version: 1, exportedAt: new Date().toISOString(), stores: {} };
   for (const s of STORES.filter(s => s !== 'kv')) data.stores[s] = await encode(await all(s));
   const kv = {};
-  for (const key of ['profile', 'lastBackupAt', 'adventCal', 'adventCals', 'review', 'autoPhotos']) kv[key] = await getKV(key);
+  for (const key of ['profile', 'lastBackupAt', 'adventCal', 'adventCals', 'review', 'autoPhotos', 'budgetUSD']) kv[key] = await getKV(key);
   if (includeApiKey) kv.apiKey = await getKV('apiKey');
   data.stores.kv = kv;
   return new Blob([JSON.stringify(data)], { type: 'application/json' });

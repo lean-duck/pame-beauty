@@ -12,6 +12,9 @@ PWA personal de maquillaje, piel y pelo. Los datos se guardan solo en el celular
 - **Calendarios de adviento:** se pueden llevar varios a la vez, cada uno con sus cuentas. Cada ventanita se fotografía, el producto se suma al neceser y se busca su precio en Argentina (con proporción por tamaño si el mini no se vende) para calcular cuánto valió el calendario. Nunca busca el contenido del calendario, para no arruinar la sorpresa.
 - **Foto oficial:** la app busca en la web la foto oficial del producto y la usa en lugar de la que se sacó (sola al guardar, si se activa en Ajustes → Ahorro) (se puede volver a "Mi foto" o sacar otra desde la ficha). Para los productos que ya estaban, hay un botón en el neceser.
 - **Ingredientes:** por producto (o todos juntos) busca la lista INCI en la web (INCIDecoder, CosDNA, Skinsort, sitio oficial) y la analiza: puntaje, ingredientes clave con su valoración, alertas (retinoides, ácidos, fragancia, alérgenos, etc.), si es apto en embarazo o lactancia y consejos según su perfil. Los productos con reparos se marcan en el neceser y se pueden filtrar. Es orientativo, no reemplaza la consulta médica.
+- **¿Me lo compro?:** foto del producto en la tienda (y de la lista de ingredientes, si se puede) y la app dice si conviene, si ya tiene algo parecido, con qué combina y si tiene algo que le cayó mal. Si lo compra, se suma al neceser con un toque.
+- **Diario de reacciones:** en cada producto se anota cómo le cayó (me encantó, me irritó, me brotó…). La app cruza los ingredientes de lo que le cayó mal contra lo que tolera, muestra los sospechosos y avisa en los productos que los tienen. Se calcula en el celular, sin gastar API.
+- **Consumo de la API:** en Ajustes, gasto estimado del mes (por función y por modelo), tokens, búsquedas web y un presupuesto mensual opcional con aviso al 80%.
 - **Copia de seguridad:** se descarga un `.json` con todo, incluidas las fotos, y se puede restaurar.
 
 ## Estructura

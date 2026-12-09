@@ -1,9 +1,9 @@
 // Service worker: deja la app disponible sin conexión (las funciones de IA igual necesitan internet).
-const CACHE = 'pame-beauty-v10';
+const CACHE = 'pame-beauty-v11';
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/app.js', 'js/db.js', 'js/ai.js', 'js/ui.js', 'js/routine-types.js',
-  'js/taxonomy.js', 'js/profile.js', 'js/icons.js',
+  'js/taxonomy.js', 'js/profile.js', 'js/icons.js', 'js/reactions.js',
   'js/vendor/anthropic-sdk-1.14.0.mjs',
   'icons/icon-192.png', 'icons/icon-512.png',
 ];
